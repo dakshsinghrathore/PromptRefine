@@ -149,7 +149,11 @@ function loadAdapters(hostname, selectorMap = {}, activeElement = null, options 
   class MockEvent {
     constructor(type, init = {}) {
       this.type = type;
+      this.defaultPrevented = false;
       Object.assign(this, init);
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
     }
   }
   class MockInputEvent extends MockEvent {}
@@ -170,6 +174,7 @@ function loadAdapters(hostname, selectorMap = {}, activeElement = null, options 
     location: { hostname },
     document: doc,
     window: { getSelection: () => selection },
+    setTimeout,
     Event: MockEvent,
     InputEvent: MockInputEvent,
     DataTransfer: MockDataTransfer,
@@ -372,12 +377,11 @@ test('verifyReplacement strictly rejects appended or duplicated original + refin
   assert.equal(verifyReplacement(editor, refined).ok, true);
 });
 
-test('Quill-like editor that appends on first execCommand is explicitly cleared and fully replaced + selected', () => {
+test('Quill-like editor that appends on first execCommand halts immediately without double-inserting', () => {
   const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
   editor.appendChild(createMockElement('p', { text: 'help me debug this' }));
 
   const execCalls = [];
-  let firstInsert = true;
   const ns = loadAdapters(
     'gemini.google.com',
     { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
@@ -386,20 +390,8 @@ test('Quill-like editor that appends on first execCommand is explicitly cleared 
       execCommand(cmd, _ui, value) {
         execCalls.push({ cmd, value });
         if (cmd === 'insertText') {
-          if (firstInsert) {
-            // Simulate Quill ignoring stale selection and appending at cursor instead of replacing
-            firstInsert = false;
-            editor.appendChild(createMockElement('p', { text: value }));
-            return true;
-          }
-          // After explicit delete, insertText puts the new text cleanly
-          const p = createMockElement('p', { text: value });
-          editor.appendChild(p);
-          return true;
-        }
-        if (cmd === 'delete') {
-          while (editor.firstChild) editor.removeChild(editor.firstChild);
-          editor.classList.add('ql-blank');
+          // Simulate Quill ignoring stale selection and appending at cursor instead of replacing
+          editor.appendChild(createMockElement('p', { text: value }));
           return true;
         }
         return false;
@@ -412,15 +404,50 @@ test('Quill-like editor that appends on first execCommand is explicitly cleared 
   const refined = 'Objective: Debug the issue.\n\nConstraints: Keep the fix minimal.';
   const res = adapter.replaceText(editor, refined, { selectAfter: true });
 
+  assert.equal(res.ok, false);
+  assert.equal(res.mutated, true);
+  assert.equal(execCalls.filter((c) => c.cmd === 'insertText').length, 1, 'Must stop after first mutating insert to prevent double-paste');
+  assert.equal(execCalls.some((c) => c.cmd === 'delete'), false, 'Must not clear/retry on top of a mutated editor');
+});
+
+test('Phase 2 clears once via execCommand delete when Phase 1 strategies are complete no-ops', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'stale draft' }));
+
+  const execCalls = [];
+  let cleared = false;
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd, _ui, value) {
+        execCalls.push(cmd);
+        if (cmd === 'delete') {
+          cleared = true;
+          while (editor.firstChild) editor.removeChild(editor.firstChild);
+          editor.classList.add('ql-blank');
+          return true;
+        }
+        if (cmd === 'insertText' && cleared) {
+          editor.appendChild(createMockElement('p', { text: value }));
+          return true;
+        }
+        return false; // Phase 1 no-op
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const refined = 'Clean replacement prompt.';
+  const res = adapter.replaceText(editor, refined, { selectAfter: true });
+
   assert.equal(res.ok, true);
-  assert.equal(res.strategy, 'execCommand');
   assert.equal(res.atomic, false);
   assert.equal(res.selected, true);
-  assert.equal(editor.classList.contains('ql-blank'), false);
+  assert.equal(execCalls.includes('delete'), true);
   assert.equal(adapter.readText(editor), refined);
-  assert.equal(execCalls.some((c) => c.cmd === 'delete'), true, 'Must explicitly clear before fallback insert');
-  assert.equal(ns.__selection.getRangeAt(0).commonAncestorContainer, editor);
-  assert.equal(ns.__docEvents.includes('selectionchange'), true);
 });
 
 test('replaceText on textarea prefers atomic execCommand (Ctrl+Z compatible) and selects full text', () => {
@@ -589,4 +616,82 @@ test('tryNativeUndo invokes execCommand undo and strictly verifies expectedText'
   const okRes = adapter.tryUndo(editor, 'original text');
   assert.equal(okRes.ok, true);
   assert.equal(okRes.strategy, 'native-undo');
+});
+
+test('async Quill paste calling preventDefault is never double-pasted and settles cleanly via replaceTextAsync', async () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'old draft' }));
+
+  const events = [];
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        events.push(cmd);
+        return false; // execCommand no-op
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  let pasteCount = 0;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    events.push(`paste#${pasteCount}`);
+    ev.preventDefault();
+    const txt = ev.clipboardData.getData('text/plain');
+    // Simulate Quill flushing paste asynchronously after 20ms (appends if fired twice!)
+    setTimeout(() => {
+      if (pasteCount === 1) editor.textContent = '';
+      editor.appendChild(ns.__doc.createElement('p')).textContent = txt;
+    }, 20);
+  });
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const refined = 'Please provide a solution in C++ for Find the Center of a Star Graph.';
+  const res = await adapter.replaceTextAsync(editor, refined, { selectAfter: true, settleTimeoutMs: 200 });
+
+  assert.equal(pasteCount, 1, 'Must NEVER fire a second paste after preventDefault()');
+  assert.equal(events.includes('delete'), false, 'Must NEVER run clear/delete after claimed paste');
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'paste');
+  assert.equal(res.selected, true);
+  assert.equal(adapter.readText(editor), refined);
+});
+
+test('execCommand that mutates editor without passing sync verify stops immediately so paste never appends copy 2', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'old draft' }));
+
+  let pasteCount = 0;
+  const refined = 'Please provide a solution in C++ for Find the Center of a Star Graph.';
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        if (cmd === 'insertText') {
+          // Simulate execCommand writing text while keeping old prefix so strict verify fails
+          editor.appendChild(ns.__doc.createElement('p')).textContent = refined;
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    ev.preventDefault();
+  });
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const res = adapter.replaceText(editor, refined, { selectAfter: true });
+
+  assert.equal(pasteCount, 0, 'Must NEVER fire paste after execCommand already inserted candidate text');
+  assert.equal(res.ok, false);
+  assert.equal(res.mutated, true);
 });

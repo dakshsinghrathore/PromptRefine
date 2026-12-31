@@ -52,6 +52,9 @@
     replaceText(el, text, options = {}) {
       return ns.base.replaceElementText(el, text, { ...options, preferredOrder: ['paste', 'execCommand', 'dom'] });
     },
+    replaceTextAsync(el, text, options = {}) {
+      return ns.base.replaceElementTextAsync(el, text, { ...options, preferredOrder: ['paste', 'execCommand', 'dom'] });
+    },
     tryUndo(el, expectedText) {
       return ns.base.tryNativeUndo(el, expectedText);
     },

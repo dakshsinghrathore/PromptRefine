@@ -646,7 +646,7 @@
 
   function dispatchSyntheticPaste(el, text) {
     if (typeof global.ClipboardEvent !== 'function' || typeof global.DataTransfer !== 'function') {
-      return false;
+      return { dispatched: false, defaultPrevented: false };
     }
     const dt = new global.DataTransfer();
     dt.setData('text/plain', text);
@@ -656,27 +656,41 @@
       clipboardData: dt,
     });
     el.dispatchEvent(pasteEvent);
-    return true;
+    return { dispatched: true, defaultPrevented: Boolean(pasteEvent.defaultPrevented) };
   }
 
-  function replaceViaPasteEvent(el, text, { atomic = true } = {}) {
+  function hasInsertedCandidateText(beforeText, afterText, expectedText) {
+    const normBefore = normalizeForCompare(beforeText);
+    const normAfter = normalizeForCompare(afterText);
+    const normExpected = normalizeForCompare(expectedText);
+    if (!normExpected || !normAfter || normAfter === normBefore) return false;
+    const probe = normExpected.slice(0, Math.min(32, normExpected.length));
+    return normAfter.includes(probe);
+  }
+
+  function replaceViaPasteEvent(el, text, { atomic = true, beforeText = '' } = {}) {
     if (typeof global.ClipboardEvent !== 'function' || typeof global.DataTransfer !== 'function') {
-      return { ok: false };
+      return { ok: false, pending: false, mutated: false };
     }
     try {
       focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
-      dispatchSyntheticPaste(el, text);
+      const dispatch = dispatchSyntheticPaste(el, text);
+      if (!dispatch.dispatched) return { ok: false, pending: false, mutated: false };
       const res = verifyReplacement(el, text);
-      return { ok: res.ok, atomic };
+      if (res.ok) return { ok: true, atomic, pending: false, mutated: true };
+      const mutated = hasInsertedCandidateText(beforeText, res.actual, text);
+      // If the editor called preventDefault(), it claimed the paste (possibly flushing async on Quill/ProseMirror).
+      // NEVER dispatch a second paste or clear+retry on top of a claimed paste!
+      return { ok: false, atomic, pending: dispatch.defaultPrevented || mutated, mutated };
     } catch {
-      return { ok: false };
+      return { ok: false, pending: false, mutated: false };
     }
   }
 
-  function replaceViaExecCommand(el, text, { atomic = true } = {}) {
+  function replaceViaExecCommand(el, text, { atomic = true, beforeText = '' } = {}) {
     const doc = el.ownerDocument || global.document;
-    if (!doc || typeof doc.execCommand !== 'function') return { ok: false };
+    if (!doc || typeof doc.execCommand !== 'function') return { ok: false, pending: false, mutated: false };
     try {
       focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
@@ -684,11 +698,14 @@
       const res = verifyReplacement(el, text);
       if (res.ok) {
         if (text.length > 0) el.classList?.remove?.('ql-blank');
-        return { ok: true, atomic };
+        return { ok: true, atomic, pending: false, mutated: true };
       }
-      return { ok: false };
+      const mutated = hasInsertedCandidateText(beforeText, res.actual, text);
+      // If execCommand already mutated the editor to contain candidate text (e.g., async URL auto-linkify
+      // or partial append), STOP immediately so fallback paste NEVER inserts a second copy!
+      return { ok: false, atomic, pending: mutated, mutated };
     } catch {
-      return { ok: false };
+      return { ok: false, pending: false, mutated: false };
     }
   }
 
@@ -747,13 +764,20 @@
 
     // Phase 1: Non-destructive atomic attempts (never deletes existing text before trying next strategy)
     for (const strategy of interactiveStrategies) {
+      const before = readElementText(el);
       const res =
         strategy === 'paste'
-          ? replaceViaPasteEvent(el, text, { atomic: true })
-          : replaceViaExecCommand(el, text, { atomic: true });
+          ? replaceViaPasteEvent(el, text, { atomic: true, beforeText: before })
+          : replaceViaExecCommand(el, text, { atomic: true, beforeText: before });
       if (res.ok) {
         const selected = selectAfter ? selectAllText(el).ok : false;
         return { ok: true, strategy, selected, atomic: true };
+      }
+      // Critical double-insert guard: if this strategy claimed the event (preventDefault)
+      // or already wrote candidate text into the editor, STOP immediately—do NOT fire a
+      // second strategy on top of it!
+      if (res.pending || res.mutated) {
+        return { ok: false, strategy, selected: false, atomic: true, pending: true, mutated: Boolean(res.mutated) };
       }
     }
 
@@ -761,13 +785,17 @@
     if (interactiveStrategies.length > 0 && (previousText.length > 0 || text.length > 0)) {
       clearContentEditable(el, { allowDomWipe: !frameworkEditor });
       for (const strategy of interactiveStrategies) {
+        const before = readElementText(el);
         const res =
           strategy === 'paste'
-            ? replaceViaPasteEvent(el, text, { atomic: false })
-            : replaceViaExecCommand(el, text, { atomic: false });
+            ? replaceViaPasteEvent(el, text, { atomic: false, beforeText: before })
+            : replaceViaExecCommand(el, text, { atomic: false, beforeText: before });
         if (res.ok) {
           const selected = selectAfter ? selectAllText(el).ok : false;
           return { ok: true, strategy, selected, atomic: false };
+        }
+        if (res.pending || res.mutated) {
+          return { ok: false, strategy, selected: false, atomic: false, pending: true, mutated: Boolean(res.mutated) };
         }
       }
     }
@@ -786,13 +814,42 @@
       for (const strategy of interactiveStrategies) {
         const rollback =
           strategy === 'paste'
-            ? replaceViaPasteEvent(el, previousText, { atomic: false })
-            : replaceViaExecCommand(el, previousText, { atomic: false });
-        if (rollback.ok) break;
+            ? replaceViaPasteEvent(el, previousText, { atomic: false, beforeText: '' })
+            : replaceViaExecCommand(el, previousText, { atomic: false, beforeText: '' });
+        if (rollback.ok || rollback.pending || rollback.mutated) break;
       }
     }
 
     return { ok: false, strategy: 'exhausted', selected: false, atomic: false, error: 'Could not verify full text replacement inside editor.' };
+  }
+
+  /**
+   * Async wrapper around replaceElementText that waits briefly when an editor claims
+   * a paste event (preventDefault) or starts mutating asynchronously (e.g., Quill URL auto-linking),
+   * without ever dispatching a duplicate second insert.
+   */
+  async function replaceElementTextAsync(el, newText, options = {}) {
+    const res = replaceElementText(el, newText, options);
+    if (res.ok || !res.pending) return res;
+
+    const text = typeof newText === 'string' ? newText.replace(/\r\n/g, '\n') : '';
+    const selectAfter = options.selectAfter !== false;
+    const waitMs = options.settleTimeoutMs ?? 150;
+    const deadline = Date.now() + waitMs;
+
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      if (!el || (global.document && typeof global.document.contains === 'function' && !global.document.contains(el))) {
+        return { ok: false, strategy: res.strategy, selected: false, atomic: Boolean(res.atomic) };
+      }
+      if (verifyReplacement(el, text).ok) {
+        if (text.length > 0) el.classList?.remove?.('ql-blank');
+        const selected = selectAfter ? selectAllText(el).ok : false;
+        return { ok: true, strategy: res.strategy, selected, atomic: Boolean(res.atomic) };
+      }
+    }
+
+    return { ok: false, strategy: res.strategy, selected: false, atomic: Boolean(res.atomic), error: 'Editor did not settle to expected text.' };
   }
 
   /**
@@ -840,6 +897,9 @@
       replaceText(el, text, options = {}) {
         return replaceElementText(el, text, { ...options, preferredOrder: config.preferredOrder });
       },
+      replaceTextAsync(el, text, options = {}) {
+        return replaceElementTextAsync(el, text, { ...options, preferredOrder: config.preferredOrder });
+      },
       tryUndo(el, expectedText) {
         return tryNativeUndo(el, expectedText);
       },
@@ -870,6 +930,7 @@
     readElementText,
     readRecentContext,
     replaceElementText,
+    replaceElementTextAsync,
     tryNativeUndo,
     selectAllText,
     clearContentEditable,

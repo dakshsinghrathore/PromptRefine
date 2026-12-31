@@ -749,7 +749,8 @@
       undoBtn.type = 'button';
       undoBtn.setAttribute('aria-label', 'Restore original prompt');
       undoBtn.title = 'Restore your exact original prompt (Ctrl+Z may also work in this editor)';
-      undoBtn.addEventListener('click', () => {
+      undoBtn.addEventListener('click', async () => {
+        if (state.isApplyingChange) return;
         if (!state.lastResult || state.lastResult !== record) {
           clearPanel();
           return;
@@ -781,7 +782,10 @@
             }
           }
           if (!restoreRes.ok) {
-            restoreRes = state.adapter.replaceText(targetEditor, originalToRestore, { selectAfter: true });
+            restoreRes =
+              typeof state.adapter.replaceTextAsync === 'function'
+                ? await state.adapter.replaceTextAsync(targetEditor, originalToRestore, { selectAfter: true })
+                : state.adapter.replaceText(targetEditor, originalToRestore, { selectAfter: true });
           }
         } finally {
           setTimeout(() => {
@@ -1022,7 +1026,10 @@
             let replaceRes;
             try {
               // Always replace the ENTIRE prompt and select all newly inserted text
-              replaceRes = state.adapter.replaceText(editor, result.refinedPrompt, { selectAfter: true });
+              replaceRes =
+                typeof state.adapter.replaceTextAsync === 'function'
+                  ? await state.adapter.replaceTextAsync(editor, result.refinedPrompt, { selectAfter: true })
+                  : state.adapter.replaceText(editor, result.refinedPrompt, { selectAfter: true });
             } finally {
               setTimeout(() => {
                 state.isApplyingChange = false;

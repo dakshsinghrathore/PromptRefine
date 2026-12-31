@@ -1,0 +1,83 @@
+{
+  "manifest_version": 3,
+  "name": "PromptRefine",
+  "version": "1.0.0",
+  "description": "Personal AI prompt refiner for Gemini, ChatGPT, and Claude. Rewrites drafts in-place with Undo support — never auto-submits.",
+  "icons": {
+    "16": "assets/icon16.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "PromptRefine — Settings & Status",
+    "default_icon": {
+      "16": "assets/icon16.png",
+      "48": "assets/icon48.png"
+    }
+  },
+  "options_ui": {
+    "page": "src/options/options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "commands",
+    "contextMenus",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://api.groq.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.sarvam.ai/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "src/content/adapters/base.js",
+        "src/content/adapters/gemini.js",
+        "src/content/adapters/chatgpt.js",
+        "src/content/adapters/claude.js",
+        "src/content/adapters/generic.js",
+        "src/content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "refine-prompt": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Refine the current prompt draft in-place"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/styles/floating-button.css"
+      ],
+      "matches": [
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  }
+}

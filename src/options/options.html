@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PromptRefine — Options &amp; Privacy</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <span class="brand-mark" aria-hidden="true">✦</span>
+      <div>
+        <h1>PromptRefine Options</h1>
+        <p class="subtitle">Personal AI prompt refiner · Local-only MV3 extension · ₹0 operational cost</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Personal Context Profile (Optional)</h2>
+      <p class="desc">
+        Short facts you want the refiner to respect across Gemini, ChatGPT, and Claude—so it stops guessing your stack or level.
+        Leave blank if you prefer zero extra context. Max 800 characters.
+      </p>
+      <textarea
+        id="personalContext"
+        rows="4"
+        maxlength="800"
+        placeholder="Example: I am learning DSA in C++ (basic loops, conditions, functions, arrays; treat new topics as zero prior knowledge). For dev tasks, I use TypeScript, React, and Node.js on Windows PowerShell."
+      ></textarea>
+      <div class="row-between">
+        <span class="hint" id="charCount">0 / 800</span>
+        <div class="actions">
+          <span class="hint ok" id="saveStatus"></span>
+          <button id="saveContextBtn" type="button" class="btn btn-primary">Save Profile</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Keyboard Shortcut</h2>
+      <p class="desc">
+        Default shortcut: <kbd>Alt+Shift+P</kbd>. Works directly on Google Gemini, ChatGPT, and Claude—and on-demand on other websites via <code>activeTab</code>.
+        If it conflicts with an OS or browser shortcut, remap it in Chrome's extension shortcuts page.
+      </p>
+      <button id="openShortcutsBtn" type="button" class="btn">Open chrome://extensions/shortcuts</button>
+    </section>
+
+    <section class="card">
+      <h2>Free-Tier Provider Notes (Verified Dec 2026)</h2>
+      <ul class="list">
+        <li><strong>Groq (Default, Recommended):</strong> Free tier requires no credit card. Uses <code>openai/gpt-oss-20b</code>, <code>openai/gpt-oss-120b</code>, or <code>llama-3.1-8b-instant</code> on <code>api.groq.com/openai/v1/chat/completions</code>. Typical free cap: ~10 RPM / 100 RPD per model (check Groq Console for live limits).</li>
+        <li><strong>Google Gemini API:</strong> Free tier via Google AI Studio (no card required). Uses <code>gemini-3.5-flash-lite</code> (default) or <code>gemini-3.8-flash</code> via <code>x-goog-api-key</code> header. <em>Note:</em> Google states free-tier prompts may be used to improve its products.</li>
+        <li><strong>Sarvam AI (Optional):</strong> Uses <code>sarvam-105b</code> via <code>api.sarvam.ai/v2/chat/completions</code>. Includes <strong>₹100 one-time signup credits</strong> (not a recurring free tier); returns HTTP 402 once exhausted.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Privacy &amp; Security Limitations</h2>
+      <ul class="list">
+        <li><strong>No backend, database, or tracking:</strong> Prompts go directly from the extension service worker to the provider you chose. Zero analytics, telemetry, or remote JS execution.</li>
+        <li><strong>Local storage caveat:</strong> API keys live in <code>chrome.storage.local</code>, which isolates them from webpages and content scripts, but is <em>not</em> encrypted at rest against local OS users or malicious browser extensions.</li>
+        <li><strong>Third-party processing:</strong> Refined drafts leave your machine to the selected LLM API. Keep the local secret scanner enabled and never paste production passwords or private keys.</li>
+        <li><strong>Manual control:</strong> PromptRefine never auto-submits or clicks Send, preserves your original draft on every failure, and supports Undo after replacement.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

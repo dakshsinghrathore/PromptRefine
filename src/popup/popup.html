@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PromptRefine</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <div>
+          <h1>PromptRefine</h1>
+          <p class="subtitle" id="activeTabStatus">Checking active tab…</p>
+        </div>
+      </div>
+      <span class="status-pill" id="statusPill">Checking</span>
+    </header>
+
+    <section class="card">
+      <div class="field">
+        <label for="providerSelect">AI Provider</label>
+        <select id="providerSelect"></select>
+        <p class="hint" id="providerTierHint"></p>
+      </div>
+
+      <div class="field">
+        <label for="modelSelect">Model</label>
+        <select id="modelSelect"></select>
+      </div>
+
+      <div class="field">
+        <div class="label-row">
+          <label for="apiKeyInput">API Key <span class="key-state" id="keyState"></span></label>
+          <a id="getKeyLink" href="#" target="_blank" rel="noopener noreferrer" class="link">Get free key ↗</a>
+        </div>
+        <div class="key-row">
+          <input id="apiKeyInput" type="password" placeholder="Paste API key…" autocomplete="off" spellcheck="false" />
+          <button id="saveKeyBtn" type="button" class="btn btn-primary">Save</button>
+          <button id="clearKeyBtn" type="button" class="btn btn-ghost" title="Clear stored key">Clear</button>
+        </div>
+        <div class="test-row">
+          <button id="testConnBtn" type="button" class="btn">Test Connection</button>
+          <span id="testResult" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="grid-2">
+        <div class="field">
+          <label for="targetModeSelect">Target Style</label>
+          <select id="targetModeSelect">
+            <option value="auto">Auto</option>
+            <option value="standard">Standard</option>
+            <option value="reasoning">Reasoning / Spec</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="verbositySelect">Detail Level</label>
+          <select id="verbositySelect">
+            <option value="concise">Concise</option>
+            <option value="balanced">Balanced</option>
+            <option value="detailed">Detailed</option>
+            <option value="blueprint">Deep Blueprint</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="toggles">
+        <label class="toggle">
+          <input type="checkbox" id="clarifyToggle" />
+          <span>Ask clarifying questions when ambiguous</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="threadContextToggle" />
+          <span>Use recent chat turns for follow-up context</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="secretGuardToggle" />
+          <span>Scan &amp; mask probable secrets locally</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="floatingBtnToggle" />
+          <span>Show floating Refine button in chats</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="card card-compact">
+      <div class="row-between">
+        <div>
+          <span class="meta-label">Shortcut:</span>
+          <kbd>Alt+Shift+P</kbd>
+        </div>
+        <div class="row-actions">
+          <button id="shortcutsBtn" type="button" class="link-btn">Change</button>
+          <button id="optionsBtn" type="button" class="link-btn">Context &amp; Docs</button>
+        </div>
+      </div>
+      <div class="platforms-row" id="platformsRow"></div>
+    </section>
+
+    <footer class="privacy-note" id="privacyNote">
+      Keys are stored locally in <code>chrome.storage.local</code> (not encrypted at rest against local OS access). No backend, no telemetry, no auto-submit.
+    </footer>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

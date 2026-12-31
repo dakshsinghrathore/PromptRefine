@@ -1,0 +1,872 @@
+/**
+ * PromptRefine Content Script.
+ * Runs in Chrome's isolated world — never accesses API keys or webpage JS globals.
+ * UI is mounted inside a Shadow DOM using safe DOM APIs (no innerHTML) to stay immune to
+ * host site CSS and Trusted Types policies.
+ *
+ * SAFETY GUARANTEE: Never auto-submits or clicks Send. Always preserves original draft on error.
+ */
+(function initPromptRefineContent(global) {
+  if (global.__PromptRefineInitialized) return;
+  global.__PromptRefineInitialized = true;
+
+  const MESSAGE_TYPES = {
+    REFINE_PROMPT: 'PROMPTREFINE_REFINE',
+    TRIGGER_FROM_COMMAND: 'PROMPTREFINE_TRIGGER',
+    GET_PUBLIC_SETTINGS: 'PROMPTREFINE_GET_PUBLIC_SETTINGS',
+    OPEN_OPTIONS: 'PROMPTREFINE_OPEN_OPTIONS',
+  };
+
+  const MATCHED_HOSTS = ['gemini.google.com', 'chatgpt.com', 'chat.openai.com', 'claude.ai'];
+
+  const state = {
+    adapter: null,
+    activeEditor: null,
+    showFloatingButton: true,
+    includeThreadContext: true,
+    busy: false,
+    lastResult: null, // { originalDraft, refinedDraft, category, reason, latencyMs, redactedCount, editor, editedSinceInsert }
+    toastTimer: null,
+    rafId: null,
+  };
+
+  const FALLBACK_CSS = `
+    :host { all: initial; color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #f4f4f5; font-size: 13px; line-height: 1.4; }
+    .pr-root { position: fixed; inset: 0; pointer-events: none; z-index: 2147483640; }
+    .pr-interactive { pointer-events: auto; }
+    .pr-panel-body { scrollbar-width: thin; scrollbar-color: rgba(113,113,122,0.55) transparent; }
+    .pr-panel-body::-webkit-scrollbar { width: 6px; height: 6px; }
+    .pr-panel-body::-webkit-scrollbar-track { background: transparent; }
+    .pr-panel-body::-webkit-scrollbar-thumb { background: rgba(113,113,122,0.55); border-radius: 999px; }
+    .pr-fab { position: fixed; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(99,102,241,0.45); background: rgba(24,24,27,0.92); color: #f4f4f5; font-size: 12px; font-weight: 500; cursor: pointer; }
+    .pr-fab.pr-hidden { opacity: 0; pointer-events: none; }
+    .pr-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.3); border-top-color: #a5b4fc; animation: pr-spin 700ms linear infinite; }
+    @keyframes pr-spin { to { transform: rotate(360deg); } }
+    .pr-panel { position: fixed; display: flex; flex-direction: column; width: min(460px, calc(100vw - 24px)); max-height: min(440px, calc(100vh - 32px)); overflow: hidden; border-radius: 12px; border: 1px solid rgba(82,82,91,0.65); background: rgba(20,20,24,0.97); color: #f4f4f5; box-sizing: border-box; box-shadow: 0 14px 36px rgba(0,0,0,0.45); }
+    .pr-panel.pr-compact { width: auto; max-width: min(520px, calc(100vw - 24px)); }
+    .pr-panel-header { flex: 0 0 auto; padding: 9px 12px; background: rgba(24,24,28,0.98); border-bottom: 1px solid rgba(63,63,70,0.45); }
+    .pr-panel.pr-compact .pr-panel-header { border-bottom: none; padding: 7px 10px; }
+    .pr-panel-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 10px 12px 12px; }
+    .pr-panel-footer { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 6px; padding: 8px 12px; border-top: 1px solid rgba(63,63,70,0.45); background: rgba(24,24,28,0.98); }
+    .pr-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .pr-between { justify-content: space-between; }
+    .pr-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .pr-badge { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 999px; background: rgba(99,102,241,0.22); color: #c7d2fe; text-transform: uppercase; white-space: nowrap; }
+    .pr-badge-success { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+    .pr-badge-warn { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .pr-badge-error { background: rgba(239,68,68,0.22); color: #fca5a5; }
+    .pr-muted { color: #a1a1aa; font-size: 11.5px; margin: 0; }
+    .pr-text { color: #e4e4e7; font-size: 12.5px; margin: 0; word-break: break-word; }
+    .pr-btn { display: inline-flex; align-items: center; height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(113,113,122,0.5); background: rgba(39,39,42,0.92); color: #f4f4f5; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+    .pr-btn-primary { background: #4f46e5; border-color: #6366f1; color: #fff; }
+    .pr-btn-warn { background: rgba(217,119,6,0.22); border-color: rgba(245,158,11,0.5); color: #fde68a; }
+    .pr-close { border: none; background: transparent; color: #a1a1aa; font-size: 16px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 6px; }
+    .pr-question-block { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(63,63,70,0.5); }
+    .pr-question-block:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+    .pr-question-label { font-size: 12px; font-weight: 500; margin-bottom: 6px; }
+    .pr-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .pr-chip { padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(113,113,122,0.5); background: rgba(39,39,42,0.85); color: #d4d4d8; font-size: 11.5px; cursor: pointer; }
+    .pr-chip.pr-selected { background: #4f46e5; border-color: #818cf8; color: #fff; }
+    .pr-input { width: 100%; box-sizing: border-box; margin-top: 6px; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid rgba(113,113,122,0.5); background: #101014; color: #f4f4f5; font-size: 12px; }
+    .pr-diff-grid { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .pr-diff-box { border-radius: 8px; border: 1px solid rgba(63,63,70,0.65); background: #101014; padding: 8px 10px; }
+    .pr-diff-label { font-size: 10px; font-weight: 600; text-transform: uppercase; color: #a1a1aa; margin-bottom: 4px; }
+    .pr-diff-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.45; }
+    .pr-toast { position: fixed; bottom: 20px; right: 20px; max-width: min(380px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(63,63,70,0.65); background: rgba(20,20,24,0.97); color: #f4f4f5; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); word-break: break-word; }
+    .pr-toast-error { border-color: rgba(239,68,68,0.65); }
+    .pr-toast-success { border-color: rgba(16,185,129,0.6); }
+    .pr-toast-info { border-color: rgba(99,102,241,0.6); }
+  `;
+
+  function el(tag, className, textContent) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (textContent !== undefined && textContent !== null) node.textContent = textContent;
+    return node;
+  }
+
+  function createSparkleIcon() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '13');
+    svg.setAttribute('height', '13');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function selectAdapter() {
+    const ns = global.__PromptRefineAdapters;
+    if (!ns) return null;
+    const host = global.location?.hostname || '';
+    for (const candidate of ns.list || []) {
+      if (candidate.matchesHost(host)) return candidate;
+    }
+    return ns.generic || null;
+  }
+
+  function isPreMatchedHost() {
+    const host = global.location?.hostname || '';
+    return MATCHED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  }
+
+  // Mount Shadow DOM root
+  const hostEl = document.createElement('div');
+  hostEl.id = 'promptrefine-shadow-host';
+  hostEl.setAttribute('aria-live', 'polite');
+  const shadow = hostEl.attachShadow({ mode: 'open' });
+
+  const fallbackStyle = document.createElement('style');
+  fallbackStyle.textContent = FALLBACK_CSS;
+  shadow.appendChild(fallbackStyle);
+
+  if (isPreMatchedHost()) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = chrome.runtime.getURL('src/styles/floating-button.css');
+    shadow.appendChild(link);
+  }
+
+  const root = el('div', 'pr-root');
+  shadow.appendChild(root);
+
+  const fab = el('button', 'pr-fab pr-interactive pr-hidden');
+  fab.type = 'button';
+  fab.title = 'Refine prompt (Alt+Shift+P)';
+  const fabIcon = el('span', 'pr-fab-icon');
+  fabIcon.appendChild(createSparkleIcon());
+  const fabLabel = el('span', '', 'Refine');
+  fab.append(fabIcon, fabLabel);
+  fab.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    runRefinement();
+  });
+  root.appendChild(fab);
+
+  const panelSlot = el('div');
+  root.appendChild(panelSlot);
+
+  const toastSlot = el('div');
+  root.appendChild(toastSlot);
+
+  document.documentElement.appendChild(hostEl);
+
+  function clearPanel() {
+    while (panelSlot.firstChild) panelSlot.removeChild(panelSlot.firstChild);
+  }
+
+  function showToast(message, variant = 'info', durationMs = 3800) {
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    while (toastSlot.firstChild) toastSlot.removeChild(toastSlot.firstChild);
+
+    const toast = el('div', `pr-toast pr-interactive pr-toast-${variant}`);
+    const body = el('span', '', message);
+    const closeBtn = el('button', 'pr-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      while (toastSlot.firstChild) toastSlot.removeChild(toastSlot.firstChild);
+    });
+    toast.append(body, closeBtn);
+    toastSlot.appendChild(toast);
+
+    if (durationMs > 0) {
+      state.toastTimer = setTimeout(() => {
+        while (toastSlot.firstChild) toastSlot.removeChild(toastSlot.firstChild);
+      }, durationMs);
+    }
+  }
+
+  function setBusy(busy, editor = state.activeEditor) {
+    state.busy = busy;
+    fab.disabled = busy;
+    while (fabIcon.firstChild) fabIcon.removeChild(fabIcon.firstChild);
+    if (busy) {
+      fabIcon.appendChild(el('span', 'pr-spinner'));
+      fabLabel.textContent = 'Refining…';
+      if (!panelSlot.hasChildNodes()) {
+        const pill = el('div', 'pr-panel pr-interactive pr-compact');
+        const header = el('div', 'pr-panel-header pr-row');
+        header.append(el('span', 'pr-spinner'), el('span', 'pr-muted', 'Refining prompt…'));
+        pill.dataset.busyPill = '1';
+        pill.appendChild(header);
+        panelSlot.appendChild(pill);
+        positionElementAboveEditor(pill, state.adapter?.getAnchorRect(editor));
+      }
+    } else {
+      fabIcon.appendChild(createSparkleIcon());
+      fabLabel.textContent = 'Refine';
+      const first = panelSlot.firstElementChild;
+      if (first && first.dataset?.busyPill === '1') {
+        clearPanel();
+      }
+    }
+  }
+
+  function positionElementAboveEditor(targetEl, rect, offsetBottom = 10) {
+    const margin = 12;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const estWidth = Math.min(460, vw - margin * 2);
+
+    if (!rect || rect.width === 0) {
+      targetEl.style.right = `${margin}px`;
+      targetEl.style.bottom = '20px';
+      targetEl.style.top = 'auto';
+      targetEl.style.left = 'auto';
+      targetEl.style.maxHeight = `${Math.max(160, Math.min(440, vh - 40))}px`;
+      return;
+    }
+
+    // Clamp horizontally so panel never overflows left or right viewport edges
+    const right = Math.max(margin, Math.min(vw - rect.right, vw - estWidth - margin));
+    targetEl.style.right = `${right}px`;
+    targetEl.style.left = 'auto';
+
+    // Choose above vs below based on available viewport height so header NEVER clips off top
+    const spaceAbove = rect.top - margin - offsetBottom;
+    const spaceBelow = vh - rect.bottom - margin - offsetBottom;
+
+    if (spaceAbove >= 180 || spaceAbove >= spaceBelow) {
+      const bottom = Math.max(margin, vh - rect.top + offsetBottom);
+      const maxH = Math.max(140, Math.min(440, vh - bottom - margin));
+      targetEl.style.bottom = `${bottom}px`;
+      targetEl.style.top = 'auto';
+      targetEl.style.maxHeight = `${maxH}px`;
+    } else if (spaceBelow >= 180) {
+      const top = Math.max(margin, rect.bottom + offsetBottom);
+      const maxH = Math.max(140, Math.min(440, vh - top - margin));
+      targetEl.style.top = `${top}px`;
+      targetEl.style.bottom = 'auto';
+      targetEl.style.maxHeight = `${maxH}px`;
+    } else {
+      // Fallback for very short viewports: anchor cleanly at bottom-right inside screen bounds
+      targetEl.style.bottom = `${margin}px`;
+      targetEl.style.top = 'auto';
+      targetEl.style.maxHeight = `${Math.max(140, vh - margin * 2)}px`;
+    }
+  }
+
+  function updateFabPosition() {
+    if (!state.adapter) state.adapter = selectAdapter();
+    if (!state.adapter) return;
+
+    const editor = state.adapter.findInput();
+    if (editor !== state.activeEditor) {
+      state.activeEditor = editor;
+      if (editor) attachEditTracker(editor);
+    }
+
+    const shouldShow =
+      state.showFloatingButton &&
+      isPreMatchedHost() &&
+      Boolean(editor) &&
+      !panelSlot.hasChildNodes();
+
+    if (!shouldShow && !state.busy) {
+      fab.classList.add('pr-hidden');
+      return;
+    }
+
+    const rect = state.adapter.getAnchorRect(editor);
+    if (!rect || rect.width < 120 || rect.bottom < 0 || rect.top > window.innerHeight) {
+      fab.classList.add('pr-hidden');
+      return;
+    }
+
+    const fabWidth = 84;
+    const right = Math.max(12, window.innerWidth - rect.right + 4);
+    const top = Math.max(8, Math.min(rect.top - 36, window.innerHeight - 40));
+    if (right + fabWidth > window.innerWidth) {
+      fab.style.right = '16px';
+    } else {
+      fab.style.right = `${right}px`;
+    }
+    fab.style.top = `${top}px`;
+    fab.style.bottom = 'auto';
+    fab.style.left = 'auto';
+    fab.classList.remove('pr-hidden');
+  }
+
+  function scheduleReposition() {
+    if (state.rafId !== null) return;
+    state.rafId = requestAnimationFrame(() => {
+      state.rafId = null;
+      updateFabPosition();
+      const openPanel = panelSlot.firstElementChild;
+      if (openPanel && state.activeEditor) {
+        positionElementAboveEditor(openPanel, state.adapter?.getAnchorRect(state.activeEditor));
+      }
+    });
+  }
+
+  function attachEditTracker(editor) {
+    if (editor.dataset?.promptrefineTracked) return;
+    try {
+      editor.dataset.promptrefineTracked = '1';
+    } catch {
+      // ignore read-only dataset
+    }
+    editor.addEventListener('input', () => {
+      if (!state.lastResult || state.lastResult.editor !== editor) return;
+      const current = state.adapter.readText(editor);
+      if (current !== state.lastResult.refinedDraft) {
+        state.lastResult.editedSinceInsert = true;
+      }
+    });
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied refined prompt to clipboard.', 'success', 2400);
+      return true;
+    } catch {
+      // Legacy fallback
+      try {
+        const temp = document.createElement('textarea');
+        temp.value = text;
+        temp.style.position = 'fixed';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(temp);
+        if (ok) {
+          showToast('Copied refined prompt to clipboard.', 'success', 2400);
+          return true;
+        }
+      } catch {
+        // ignore
+      }
+      showToast('Could not copy automatically. Select the text and press Ctrl+C.', 'error', 3600);
+      return false;
+    }
+  }
+
+  function renderSecretWarningPanel(secretTypes, draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride) {
+    clearPanel();
+    const panel = el('div', 'pr-panel pr-interactive');
+    const header = el('div', 'pr-panel-header pr-row pr-between');
+    const title = el('div', 'pr-title');
+    title.append(el('span', 'pr-badge pr-badge-warn', 'Secret Guard'), el('span', '', 'Possible secret detected'));
+    const closeBtn = el('button', 'pr-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      clearPanel();
+      scheduleReposition();
+    });
+    header.append(title, closeBtn);
+
+    const body = el('div', 'pr-panel-body');
+    const desc = el(
+      'p',
+      'pr-text',
+      `Detected: ${secretTypes.join(', ')}. Mask locally before sending to the AI provider (it will be restored in your draft afterwards).`
+    );
+    body.appendChild(desc);
+
+    const actions = el('div', 'pr-panel-footer');
+    const cancelBtn = el('button', 'pr-btn', 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => {
+      clearPanel();
+      scheduleReposition();
+    });
+
+    const maskBtn = el('button', 'pr-btn pr-btn-primary', 'Mask & Refine');
+    maskBtn.type = 'button';
+    maskBtn.addEventListener('click', () => {
+      clearPanel();
+      sendRefineRequest({ draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride, maskSecrets: true });
+    });
+
+    const sendAnywayBtn = el('button', 'pr-btn pr-btn-warn', 'Send Unmasked');
+    sendAnywayBtn.type = 'button';
+    sendAnywayBtn.addEventListener('click', () => {
+      clearPanel();
+      sendRefineRequest({ draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride, allowUnmaskedSecrets: true });
+    });
+
+    actions.append(cancelBtn, sendAnywayBtn, maskBtn);
+    panel.append(header, body, actions);
+    panelSlot.appendChild(panel);
+    positionElementAboveEditor(panel, state.adapter?.getAnchorRect(editor));
+    scheduleReposition();
+  }
+
+  function renderClarificationPanel(result, draft, fullOriginal, selectionInfo, threadContext, editor, verbosityOverride) {
+    clearPanel();
+    const panel = el('div', 'pr-panel pr-interactive');
+    const header = el('div', 'pr-panel-header pr-row pr-between');
+    const title = el('div', 'pr-title');
+    title.append(el('span', 'pr-badge', 'Quick Clarify'), el('span', '', 'Missing context'));
+    const closeBtn = el('button', 'pr-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      clearPanel();
+      scheduleReposition();
+    });
+    header.append(title, closeBtn);
+    panel.appendChild(header);
+
+    const body = el('div', 'pr-panel-body');
+    if (result.reason) {
+      const reasonEl = el('p', 'pr-muted', result.reason);
+      reasonEl.style.marginBottom = '8px';
+      body.appendChild(reasonEl);
+    }
+
+    const selections = result.clarifyingQuestions.map((q) => ({
+      question: q.question,
+      selected: '',
+      custom: '',
+    }));
+
+    result.clarifyingQuestions.forEach((q, idx) => {
+      const block = el('div', 'pr-question-block');
+      block.appendChild(el('div', 'pr-question-label', q.question));
+
+      const chips = el('div', 'pr-chips');
+      const chipButtons = [];
+      (q.options || []).forEach((opt) => {
+        const chip = el('button', 'pr-chip', opt);
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          const already = chip.classList.contains('pr-selected');
+          chipButtons.forEach((b) => b.classList.remove('pr-selected'));
+          if (already) {
+            selections[idx].selected = '';
+          } else {
+            chip.classList.add('pr-selected');
+            selections[idx].selected = opt;
+          }
+        });
+        chipButtons.push(chip);
+        chips.appendChild(chip);
+      });
+      block.appendChild(chips);
+
+      const input = el('input', 'pr-input');
+      input.type = 'text';
+      input.placeholder = 'Or type your own short answer…';
+      input.addEventListener('input', () => {
+        selections[idx].custom = input.value.trim();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitClarification();
+        }
+      });
+      block.appendChild(input);
+
+      body.appendChild(block);
+    });
+    panel.appendChild(body);
+
+    const actions = el('div', 'pr-panel-footer');
+    const skipBtn = el('button', 'pr-btn', 'Skip & refine anyway');
+    skipBtn.type = 'button';
+    skipBtn.addEventListener('click', () => {
+      clearPanel();
+      sendRefineRequest({
+        draft,
+        fullOriginal,
+        selectionInfo,
+        threadContext,
+        editor,
+        verbosityOverride,
+        clarificationAnswers: [{ question: 'Clarification skipped', answer: 'Refine using only what is provided without inventing assumptions.' }],
+      });
+    });
+
+    function submitClarification() {
+      const answers = selections
+        .map((s) => ({
+          question: s.question,
+          answer: s.custom || s.selected,
+        }))
+        .filter((a) => a.answer);
+
+      clearPanel();
+      sendRefineRequest({
+        draft,
+        fullOriginal,
+        selectionInfo,
+        threadContext,
+        editor,
+        verbosityOverride,
+        clarificationAnswers:
+          answers.length > 0
+            ? answers
+            : [{ question: 'Clarification skipped', answer: 'Refine using only what is provided without inventing assumptions.' }],
+      });
+    }
+
+    const applyBtn = el('button', 'pr-btn pr-btn-primary', 'Refine with answers');
+    applyBtn.type = 'button';
+    applyBtn.addEventListener('click', submitClarification);
+
+    actions.append(skipBtn, applyBtn);
+    panel.appendChild(actions);
+    panelSlot.appendChild(panel);
+    positionElementAboveEditor(panel, state.adapter?.getAnchorRect(editor));
+    scheduleReposition();
+  }
+
+  function renderPostRefineBar(record, inserted) {
+    clearPanel();
+    const panel = el('div', `pr-panel pr-interactive${inserted ? ' pr-compact' : ''}`);
+
+    const header = el('div', 'pr-panel-header pr-row pr-between');
+    const left = el('div', 'pr-row');
+    left.appendChild(
+      el('span', `pr-badge ${inserted ? 'pr-badge-success' : 'pr-badge-warn'}`, inserted ? 'Refined' : 'Preview Only')
+    );
+    const metaText = `${record.category.replace(/_/g, ' ')}${record.latencyMs ? ` · ${(record.latencyMs / 1000).toFixed(1)}s` : ''}`;
+    left.appendChild(el('span', 'pr-muted', metaText));
+    if (record.redactedCount > 0) {
+      left.appendChild(el('span', 'pr-muted', `· ${record.redactedCount} secret(s) masked`));
+    }
+
+    const controls = el('div', 'pr-row');
+
+    if (inserted) {
+      const undoBtn = el('button', 'pr-btn', 'Undo');
+      undoBtn.type = 'button';
+      undoBtn.addEventListener('click', () => {
+        if (record.editedSinceInsert) {
+          const confirmed = window.confirm(
+            'You edited the refined prompt after insertion. Restore the original draft anyway?'
+          );
+          if (!confirmed) return;
+        }
+        const targetEditor = document.contains(record.editor) ? record.editor : state.adapter.findInput();
+        if (!targetEditor) {
+          showToast('Editor is no longer active. Copying original draft to clipboard.', 'info', 3600);
+          copyToClipboard(record.originalDraft);
+          return;
+        }
+        const restoreRes = state.adapter.replaceText(targetEditor, record.originalDraft);
+        if (restoreRes.ok) {
+          state.lastResult = null;
+          clearPanel();
+          showToast('Original draft restored.', 'info', 2400);
+          scheduleReposition();
+        } else {
+          showToast('Could not auto-restore draft. Copying original to clipboard instead.', 'error', 4000);
+          copyToClipboard(record.originalDraft);
+        }
+      });
+      controls.appendChild(undoBtn);
+    }
+
+    const copyBtn = el('button', 'pr-btn', 'Copy');
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', () => copyToClipboard(record.refinedDraft));
+    controls.appendChild(copyBtn);
+
+    if (!record.isBlueprint) {
+      const deeperBtn = el('button', 'pr-btn pr-btn-primary', 'Deeper');
+      deeperBtn.type = 'button';
+      deeperBtn.title = 'Re-refine original draft into a comprehensive multi-stage blueprint';
+      deeperBtn.addEventListener('click', () => {
+        if (state.busy) return;
+        const targetEditor = document.contains(record.editor) ? record.editor : state.adapter.findInput();
+        // If previously inserted and untouched, restore original first so replaceText sees exact draft
+        const canReplaceDirectly =
+          inserted &&
+          !record.editedSinceInsert &&
+          targetEditor &&
+          state.adapter.readText(targetEditor).trim() === record.refinedDraft.trim();
+        if (canReplaceDirectly) {
+          state.adapter.replaceText(targetEditor, record.originalDraft);
+        }
+        clearPanel();
+        sendRefineRequest({
+          draft: record.originalDraft,
+          fullOriginal: record.originalDraft,
+          selectionInfo: null,
+          threadContext: record.threadContext || '',
+          editor: targetEditor || record.editor,
+          verbosityOverride: 'blueprint',
+          previewOnly: !canReplaceDirectly && inserted && record.editedSinceInsert,
+        });
+      });
+      controls.appendChild(deeperBtn);
+    }
+
+    const diffBtn = el('button', 'pr-btn', 'Diff');
+    diffBtn.type = 'button';
+    const diffContainer = el('div', 'pr-panel-body');
+    let diffOpen = !inserted;
+    diffBtn.addEventListener('click', () => {
+      diffOpen = !diffOpen;
+      panel.classList.toggle('pr-compact', !diffOpen);
+      diffBtn.textContent = diffOpen ? 'Hide' : 'Diff';
+      renderDiff();
+      positionElementAboveEditor(panel, state.adapter?.getAnchorRect(record.editor));
+    });
+    controls.appendChild(diffBtn);
+
+    const closeBtn = el('button', 'pr-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      clearPanel();
+      scheduleReposition();
+    });
+    controls.appendChild(closeBtn);
+
+    header.append(left, controls);
+    panel.appendChild(header);
+
+    function renderDiff() {
+      while (diffContainer.firstChild) diffContainer.removeChild(diffContainer.firstChild);
+      if (!diffOpen) {
+        diffContainer.style.display = 'none';
+        return;
+      }
+      diffContainer.style.display = 'block';
+
+      if (!inserted) {
+        diffContainer.appendChild(
+          el(
+            'p',
+            'pr-muted',
+            'Kept your original draft untouched (attachments detected or editor rejected auto-replace). Copy the refined prompt below.'
+          )
+        );
+      }
+
+      const grid = el('div', 'pr-diff-grid');
+
+      const origBox = el('div', 'pr-diff-box');
+      origBox.appendChild(el('div', 'pr-diff-label', 'Original'));
+      origBox.appendChild(el('pre', 'pr-diff-pre', record.originalDraft));
+
+      const refBox = el('div', 'pr-diff-box');
+      refBox.appendChild(el('div', 'pr-diff-label', 'Refined'));
+      refBox.appendChild(el('pre', 'pr-diff-pre', record.refinedDraft));
+
+      grid.append(origBox, refBox);
+      diffContainer.appendChild(grid);
+    }
+
+    if (diffOpen) {
+      diffBtn.textContent = 'Hide';
+    }
+    renderDiff();
+    panel.appendChild(diffContainer);
+
+    panelSlot.appendChild(panel);
+    positionElementAboveEditor(panel, state.adapter?.getAnchorRect(record.editor));
+    scheduleReposition();
+  }
+
+  async function sendRefineRequest({
+    draft,
+    fullOriginal = draft,
+    selectionInfo = null,
+    threadContext = '',
+    editor,
+    clarificationAnswers = null,
+    verbosityOverride = null,
+    previewOnly = false,
+    maskSecrets = false,
+    allowUnmaskedSecrets = false,
+  }) {
+    if (state.busy) return;
+    setBusy(true, editor);
+
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: MESSAGE_TYPES.REFINE_PROMPT,
+        draft,
+        platformName: state.adapter?.name || 'AI assistant',
+        threadContext,
+        clarificationAnswers,
+        verbosityOverride,
+        maskSecrets,
+        allowUnmaskedSecrets,
+      });
+
+      if (!response || !response.ok) {
+        const errCode = response?.error?.code;
+        let msg = response?.error?.message || 'Refinement failed. Your original draft is safe.';
+        if (errCode === 'TOO_LONG' && state.adapter?.describe) {
+          msg = `${msg} [Matched: <${state.adapter.describe(editor)}>]`;
+        }
+        showToast(msg, 'error', 6000);
+        return;
+      }
+
+      const result = response.result;
+
+      if (result.action === 'secret_warning') {
+        renderSecretWarningPanel(result.secretTypes, draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride);
+        return;
+      }
+
+      if (result.action === 'no_op') {
+        showToast(result.reason || 'Your draft is already crisp and clear.', 'info', 3600);
+        return;
+      }
+
+      if (result.action === 'clarify') {
+        renderClarificationPanel(result, draft, fullOriginal, selectionInfo, threadContext, editor, verbosityOverride);
+        return;
+      }
+
+      if (result.action === 'refine' && result.refinedPrompt) {
+        // Avoid destructively overwriting if the composer holds inline images or mentions
+        const hasAttachments = state.adapter.hasAttachments(editor);
+        let inserted = false;
+
+        if (!hasAttachments && !previewOnly) {
+          if (selectionInfo && state.adapter.replaceSelection) {
+            const replaceRes = state.adapter.replaceSelection(editor, selectionInfo, result.refinedPrompt);
+            inserted = Boolean(replaceRes.ok);
+          } else {
+            // Verify editor wasn't wiped/changed drastically during the API request
+            const currentDraft = state.adapter.readText(editor).trim();
+            if (currentDraft === draft) {
+              const replaceRes = state.adapter.replaceText(editor, result.refinedPrompt);
+              inserted = Boolean(replaceRes.ok);
+            } else {
+              showToast('Draft changed while refining. Showing refined preview instead of overwriting.', 'info', 4500);
+            }
+          }
+        }
+
+        const record = {
+          originalDraft: selectionInfo ? fullOriginal : draft,
+          refinedDraft: result.refinedPrompt,
+          category: result.category || 'general',
+          reason: result.reason || '',
+          latencyMs: result.latencyMs || 0,
+          redactedCount: result.redactedCount || 0,
+          threadContext,
+          isBlueprint: verbosityOverride === 'blueprint' || result.isBlueprint === true,
+          editor,
+          editedSinceInsert: false,
+        };
+        state.lastResult = record;
+        renderPostRefineBar(record, inserted);
+      }
+    } catch {
+      showToast('Extension communication error. Reload the page if you just updated PromptRefine.', 'error', 5000);
+    } finally {
+      setBusy(false);
+      scheduleReposition();
+    }
+  }
+
+  function runRefinement() {
+    if (state.busy) return;
+    if (!state.adapter) state.adapter = selectAdapter();
+    if (!state.adapter) {
+      showToast('Unsupported page. Click inside a text field on Gemini, ChatGPT, or Claude.', 'error', 4000);
+      return;
+    }
+
+    const editor = state.adapter.findInput();
+    if (!editor) {
+      showToast('Could not locate a prompt input field on this page.', 'error', 4000);
+      return;
+    }
+
+    state.activeEditor = editor;
+    attachEditTracker(editor);
+
+    const fullText = state.adapter.readText(editor).trim();
+    const sel = state.adapter.getSelection ? state.adapter.getSelection(editor) : null;
+
+    // If the user explicitly highlighted a subsection inside the editor, refine only that selection!
+    const useSelection = sel && sel.text.length >= 4 && sel.text.length < fullText.length;
+    const draft = useSelection ? sel.text : fullText;
+
+    if (!draft) {
+      showToast('Type a prompt draft first before pressing Alt+Shift+P.', 'info', 3000);
+      return;
+    }
+
+    const threadContext =
+      state.includeThreadContext && state.adapter.getRecentContext
+        ? state.adapter.getRecentContext({ maxTurns: 4, maxChars: 2800 })
+        : '';
+
+    clearPanel();
+    sendRefineRequest({
+      draft,
+      fullOriginal: fullText,
+      selectionInfo: useSelection ? sel : null,
+      threadContext,
+      editor,
+    });
+  }
+
+  // Listen to background command & context menu triggers
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender?.id !== chrome.runtime.id) return false;
+    if (message?.type === MESSAGE_TYPES.TRIGGER_FROM_COMMAND) {
+      runRefinement();
+      sendResponse({ ok: true });
+      return false;
+    }
+    return false;
+  });
+
+  // Load initial public UI settings (no API keys ever requested)
+  chrome.runtime
+    .sendMessage({ type: MESSAGE_TYPES.GET_PUBLIC_SETTINGS })
+    .then((res) => {
+      if (res?.ok && res.settings) {
+        state.showFloatingButton = res.settings.showFloatingButton !== false;
+        state.includeThreadContext = res.settings.includeThreadContext !== false;
+        scheduleReposition();
+      }
+    })
+    .catch(() => {});
+
+  // React to settings changes without page refresh
+  if (chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.promptrefine_settings) return;
+      const next = changes.promptrefine_settings.newValue;
+      if (next && typeof next.showFloatingButton === 'boolean') {
+        state.showFloatingButton = next.showFloatingButton;
+        scheduleReposition();
+      }
+      if (next && typeof next.includeThreadContext === 'boolean') {
+        state.includeThreadContext = next.includeThreadContext;
+      }
+    });
+  }
+
+  // Track SPA layout changes and editor repositioning cleanly
+  state.adapter = selectAdapter();
+  const observer = new MutationObserver(() => scheduleReposition());
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && panelSlot.hasChildNodes()) {
+      clearPanel();
+      scheduleReposition();
+    }
+  });
+  window.addEventListener('resize', scheduleReposition, { passive: true });
+  window.addEventListener('scroll', scheduleReposition, { passive: true, capture: true });
+  document.addEventListener('focusin', scheduleReposition, { passive: true });
+
+  scheduleReposition();
+})(globalThis);

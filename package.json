@@ -2,6 +2,7 @@
   "name": "promptrefine-extension",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Personal-use Manifest V3 Chrome extension for intelligent in-place prompt refinement (zero backend, zero dependencies).",
   "scripts": {

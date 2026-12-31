@@ -13,41 +13,53 @@ test('buildSystemPrompt adapts instructions for reasoning mode and clarification
   const reasoning = buildSystemPrompt({
     targetPlatform: 'Claude',
     targetMode: 'reasoning',
-    verbosity: 'concise',
+    verbosity: 'quick',
     allowClarification: false,
   });
-  assert.match(reasoning, /Target assistant: Claude/);
-  assert.match(reasoning, /DO NOT add "think step by step"/i);
-  assert.match(reasoning, /Clarification mode is OFF/);
-  assert.match(reasoning, /DO NOT answer the user/);
+  assert.match(reasoning, /optimizing drafts for Claude/);
+  assert.match(reasoning, /omit "think step by step"/i);
+  assert.match(reasoning, /Clarify=OFF/);
+  assert.match(reasoning, /NEVER answer the user/);
 });
 
-test('blueprint mode injects task-specific multi-stage playbook while forbidding hallucination', () => {
+test('blueprint/engineering mode injects task-specific multi-stage playbook while forbidding hallucination', () => {
   const dsaPrompt = buildSystemPrompt({
     targetPlatform: 'ChatGPT',
     targetMode: 'auto',
     verbosity: 'blueprint',
     allowClarification: false,
     taskGroup: 'learning_education',
+    taskCategory: 'dsa',
   });
-  assert.match(dsaPrompt, /DEEP BLUEPRINT MODE/);
-  assert.match(dsaPrompt, /Stage 1: Build Foundations from Scratch/);
-  assert.match(dsaPrompt, /Stage 7: Reinforcement/);
+  assert.match(dsaPrompt, /MODE=ENGINEERING/);
+  assert.match(dsaPrompt, /Foundations from Scratch/);
   assert.match(dsaPrompt, /Begin with Stage 1 only/);
-  assert.match(dsaPrompt, /NEVER invent facts, tech stacks, frameworks, prior knowledge/);
+  assert.match(dsaPrompt, /NEVER invent facts, stacks, frameworks, prior knowledge/);
 
   const archPrompt = buildSystemPrompt({
     targetPlatform: 'Gemini',
     targetMode: 'auto',
-    verbosity: 'blueprint',
+    verbosity: 'engineering',
     allowClarification: false,
     taskGroup: 'software_development',
+    taskCategory: 'software_architecture',
   });
-  assert.match(archPrompt, /For Debugging\/Perf\/Security/);
-  assert.match(archPrompt, /For Architecture\/Coding/);
+  assert.match(archPrompt, /Architecture & Data Flow/);
+  assert.match(archPrompt, /Definition of Done/);
+
+  const quickPrompt = buildSystemPrompt({
+    targetPlatform: 'ChatGPT',
+    targetMode: 'auto',
+    verbosity: 'quick',
+    allowClarification: false,
+    taskGroup: 'writing_communication',
+    taskCategory: 'email',
+  });
+  assert.match(quickPrompt, /MODE=QUICK/);
+  assert.equal(quickPrompt.includes('PLAYBOOK:'), false, 'Quick mode must stay token-lean');
 });
 
-test('refinePrompt forwards verbosityOverride=blueprint as deepMode to provider', async () => {
+test('refinePrompt forwards verbosityOverride=blueprint/engineering as medium effort + 3600 tokens', async () => {
   let capturedBody = null;
   const res = await refinePrompt({
     draft: 'teach me graphs from scratch using leetcode find center of star graph',
@@ -69,7 +81,7 @@ test('refinePrompt forwards verbosityOverride=blueprint as deepMode to provider'
                   action: 'refine',
                   category: 'dsa',
                   reason: 'Structured 7-stage DSA lesson blueprint',
-                  refined_prompt: '# Stage 1: Foundations...',
+                  refined_prompt: '## Stage 1: Foundations\nLearn graphs using Find Center of Star Graph.\n## Stage 2: Dry Run\nTrace examples.',
                   clarifying_questions: [],
                 }),
               },
@@ -81,9 +93,12 @@ test('refinePrompt forwards verbosityOverride=blueprint as deepMode to provider'
   });
 
   assert.equal(res.isBlueprint, true);
-  assert.equal(capturedBody.max_completion_tokens, 4096);
+  assert.equal(res.mode, 'engineering');
+  assert.equal(capturedBody.max_completion_tokens, 3600);
   assert.equal(capturedBody.reasoning_effort, 'medium');
-  assert.match(capturedBody.messages[0].content, /DEEP BLUEPRINT GUIDE FOR THIS TASK/);
+  assert.equal(capturedBody.temperature, 0.2);
+  assert.match(capturedBody.messages[0].content, /MODE=ENGINEERING/);
+  assert.ok(res.usage.inputTokens > 0);
 });
 
 test('extractJsonObject strips <think> tags, fences, and surrounding text', () => {
@@ -189,7 +204,7 @@ test('refinePrompt scrubs secrets in threadContext, disables blocking clarify on
   assert.equal(capturedUserMsg.includes(leaked), false, 'Secret inside thread context must be redacted');
   assert.match(capturedUserMsg, /<conversation_context>/);
   assert.match(capturedUserMsg, /Find Center of Star Graph/);
-  assert.match(capturedSysMsg, /Clarification mode is OFF/, 'Follow-up in active thread must not trigger blocking Clarify');
+  assert.match(capturedSysMsg, /Clarify=OFF/, 'Follow-up in active thread must not trigger blocking Clarify');
   assert.equal(res.action, 'refine');
 });
 

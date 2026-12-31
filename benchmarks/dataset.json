@@ -1,0 +1,41 @@
+[
+  { "id": "sd-01", "group": "software_development", "category": "coding", "mode": "detailed", "draft": "write python script to bulk rename photos by date taken and skip dupes" },
+  { "id": "sd-02", "group": "software_development", "category": "coding", "mode": "quick", "draft": "regex in js to validate indian mobile number starting 6-9" },
+  { "id": "sd-03", "group": "software_development", "category": "api_integration", "mode": "detailed", "draft": "connect my node backend to stripe webhooks handle failed payment safely" },
+  { "id": "sd-04", "group": "software_development", "category": "code_review", "mode": "detailed", "draft": "review my code and refactor cleanly it got super messy" },
+
+  { "id": "db-01", "group": "software_development", "category": "debugging", "mode": "detailed", "draft": "my react app crashes with TypeError undefined is not a function in useEffect fix it" },
+  { "id": "db-02", "group": "software_development", "category": "debugging", "mode": "detailed", "draft": "getting cors error when calling localhost:5000 from vite frontend pls help" },
+  { "id": "db-03", "group": "software_development", "category": "performance", "mode": "engineering", "draft": "postgres dashboard query takes 9 seconds probably n+1 bottleneck optimize latency" },
+  { "id": "db-04", "group": "software_development", "category": "security_audit", "mode": "engineering", "draft": "audit my auth endpoint for jwt flaws sql injection xss and rate limit gaps" },
+
+  { "id": "ar-01", "group": "software_development", "category": "software_architecture", "mode": "engineering", "draft": "design scalable microservices architecture for multi-tenant food delivery app" },
+  { "id": "ar-02", "group": "software_development", "category": "software_architecture", "mode": "engineering", "draft": "help me design database schema for personal finance tracker with shared budgets" },
+  { "id": "ar-03", "group": "software_development", "category": "software_architecture", "mode": "detailed", "draft": "monolith vs microservices for 2 dev saas mvp give honest architecture advice" },
+  { "id": "ar-04", "group": "software_development", "category": "software_architecture", "mode": "engineering", "draft": "design local-first offline note app sync engine with conflict resolution" },
+
+  { "id": "lr-01", "group": "learning_education", "category": "dsa", "mode": "engineering", "draft": "teach me graphs from zero using https://leetcode.com/problems/find-center-of-star-graph/description/ im beginner in cpp", "mustKeep": ["https://leetcode.com/problems/find-center-of-star-graph/description/"], "hasGoldRef": true },
+  { "id": "lr-02", "group": "learning_education", "category": "dsa", "mode": "detailed", "draft": "explain dynamic programming vs memoization with simple analogy and complexity" },
+  { "id": "lr-03", "group": "learning_education", "category": "tutorial", "mode": "detailed", "draft": "step by step tutorial to learn docker from scratch for node devs" },
+  { "id": "lr-04", "group": "learning_education", "category": "interview_prep", "mode": "detailed", "draft": "mock behavioral interview questions using star method for backend role" },
+
+  { "id": "rs-01", "group": "research_analysis", "category": "product_comparison", "mode": "detailed", "draft": "compare redis vs memcached vs sqlite cache pros and cons trade-offs" },
+  { "id": "rs-02", "group": "research_analysis", "category": "market_research", "mode": "engineering", "draft": "validate market demand and competitor pricing for chrome prompt enhancer extension" },
+  { "id": "rs-03", "group": "research_analysis", "category": "technical_research", "mode": "engineering", "draft": "research webgpu vs webassembly for running local llm inference in browser evaluate feasibility" },
+  { "id": "rs-04", "group": "research_analysis", "category": "technical_research", "mode": "quick", "draft": "what is difference between oauth2 and oidc quick summary with sources" },
+
+  { "id": "wr-01", "group": "writing_communication", "category": "email", "mode": "quick", "draft": "write polite follow up email to recruiter after technical interview last week" },
+  { "id": "wr-02", "group": "writing_communication", "category": "documentation", "mode": "detailed", "draft": "write clean readme docs and changelog template for open source cli tool" },
+  { "id": "wr-03", "group": "writing_communication", "category": "social_media", "mode": "quick", "draft": "turn this launch note into a concise linkedin post without cringe hype" },
+  { "id": "wr-04", "group": "writing_communication", "category": "message", "mode": "quick", "draft": "rephrase this slack message politely to tell pm deadline slips 2 days" },
+
+  { "id": "pr-01", "group": "general_productivity", "category": "planning", "mode": "detailed", "draft": "make realistic 6 week study plan schedule for dsa and system design" },
+  { "id": "pr-02", "group": "general_productivity", "category": "brainstorming", "mode": "quick", "draft": "brainstorm 10 clean short names for ai code review utility" },
+  { "id": "pr-03", "group": "general_productivity", "category": "problem_solving", "mode": "detailed", "draft": "help me decide whether to take startup offer or stay at current job" },
+  { "id": "pr-04", "group": "general_productivity", "category": "planning", "mode": "engineering", "draft": "create launch checklist milestones and risk plan for side project v1" },
+
+  { "id": "cx-01", "group": "software_development", "category": "coding", "mode": "engineering", "draft": "hey build me a chrome extension mv3 that refines prompts across gemini chatgpt claude free api only no backend verify and test everything" },
+  { "id": "cx-02", "group": "software_development", "category": "software_architecture", "mode": "engineering", "draft": "plan and design full ci cd pipeline with docker staging canary rollback and security scans" },
+  { "id": "cx-03", "group": "software_development", "category": "debugging", "mode": "engineering", "draft": "our production websocket server leaks memory after 6 hours under 5k users investigate fix and add load tests" },
+  { "id": "cx-04", "group": "software_development", "category": "api_integration", "mode": "engineering", "draft": "implement multi-provider llm client with retries timeouts fallback structured json validation and unit tests" }
+]

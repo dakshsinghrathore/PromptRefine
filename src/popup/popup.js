@@ -1,11 +1,11 @@
 import { MESSAGE_TYPES, PROVIDERS, SUPPORTED_PLATFORMS } from '../core/constants.js';
+import { REFINEMENT_MODES, normalizeRefinementMode } from '../core/mode-config.js';
 import { getAllApiKeyStatus, getSettings, saveSettings, setApiKey } from '../core/storage.js';
 
 const VERBOSITY_HINTS = {
-  concise: 'Shortest high-signal prompt',
-  balanced: 'Matches task complexity',
-  detailed: 'Structured multi-section spec',
-  blueprint: 'Deep staged playbook & rules',
+  quick: REFINEMENT_MODES.quick.hint,
+  detailed: REFINEMENT_MODES.detailed.hint,
+  engineering: REFINEMENT_MODES.engineering.hint,
 };
 
 const PROVIDER_SHORT_TIERS = {
@@ -121,11 +121,12 @@ function switchTab(name, focusTab = false) {
 }
 
 function renderVerbosityGroup(value) {
+  const mode = normalizeRefinementMode(value, 'detailed');
   const buttons = els.verbosityGroup.querySelectorAll('.seg-btn');
   for (const btn of buttons) {
-    btn.setAttribute('aria-checked', String(btn.dataset.value === value));
+    btn.setAttribute('aria-checked', String(btn.dataset.value === mode));
   }
-  els.verbosityHint.textContent = VERBOSITY_HINTS[value] || VERBOSITY_HINTS.balanced;
+  els.verbosityHint.textContent = VERBOSITY_HINTS[mode] || VERBOSITY_HINTS.detailed;
 }
 
 function renderProviderCards() {

@@ -180,7 +180,7 @@ async function handleRefineMessage(message, sender) {
       ? message.threadContext
       : '';
   const clarificationAnswers = Array.isArray(message.clarificationAnswers) ? message.clarificationAnswers : null;
-  const allowedVerbosities = new Set(['concise', 'balanced', 'detailed', 'blueprint']);
+  const allowedVerbosities = new Set(['quick', 'detailed', 'engineering', 'concise', 'balanced', 'blueprint']);
   const verbosityOverride = allowedVerbosities.has(message.verbosityOverride) ? message.verbosityOverride : null;
   const userChoseMask = Boolean(message.maskSecrets);
   const userChoseProceedUnmasked = Boolean(message.allowUnmaskedSecrets);

@@ -8,6 +8,7 @@
 
 import { PROVIDERS } from '../constants.js';
 import { ERROR_CODES, PromptRefineError, mapHttpError } from '../errors.js';
+import { getModeConfig } from '../mode-config.js';
 
 const META = PROVIDERS.gemini;
 
@@ -40,15 +41,17 @@ export async function complete({
   systemPrompt,
   userMessage,
   jsonSchema,
+  mode = null,
   deepMode = false,
   timeoutMs = 25000,
   fetchImpl = globalThis.fetch,
 }) {
+  const profile = getModeConfig(mode || (deepMode ? 'engineering' : 'detailed')).gemini;
   const url = `${META.endpointBase}/${encodeURIComponent(model)}:generateContent`;
 
   const generationConfig = {
-    temperature: deepMode ? 0.3 : 0.25,
-    maxOutputTokens: deepMode ? 4096 : 1800,
+    temperature: profile.temperature,
+    maxOutputTokens: profile.maxOutputTokens,
     responseMimeType: 'application/json',
   };
   if (jsonSchema) {

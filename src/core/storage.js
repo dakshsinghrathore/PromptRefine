@@ -5,6 +5,7 @@
  */
 
 import { DEFAULT_SETTINGS, PROVIDERS } from './constants.js';
+import { normalizeRefinementMode } from './mode-config.js';
 
 const STORAGE_KEYS = {
   SETTINGS: 'promptrefine_settings',
@@ -27,6 +28,7 @@ export async function getSettings() {
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    verbosity: normalizeRefinementMode(saved.verbosity, DEFAULT_SETTINGS.verbosity),
     models: {
       ...DEFAULT_SETTINGS.models,
       ...(saved.models || {}),
@@ -45,6 +47,7 @@ export async function saveSettings(partialSettings) {
       ...(partialSettings.models || {}),
     },
   };
+  next.verbosity = normalizeRefinementMode(next.verbosity, DEFAULT_SETTINGS.verbosity);
 
   if (!PROVIDERS[next.provider]) {
     next.provider = DEFAULT_SETTINGS.provider;

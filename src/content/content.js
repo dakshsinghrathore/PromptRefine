@@ -610,7 +610,7 @@
     if (!record.isBlueprint) {
       const deeperBtn = el('button', 'pr-btn pr-btn-primary', 'Deeper');
       deeperBtn.type = 'button';
-      deeperBtn.title = 'Re-refine original draft into a comprehensive multi-stage blueprint';
+      deeperBtn.title = 'Upgrade original draft to Engineering mode blueprint';
       deeperBtn.addEventListener('click', () => {
         if (state.busy) return;
         const targetEditor = document.contains(record.editor) ? record.editor : state.adapter.findInput();
@@ -630,7 +630,7 @@
           selectionInfo: null,
           threadContext: record.threadContext || '',
           editor: targetEditor || record.editor,
-          verbosityOverride: 'blueprint',
+          verbosityOverride: 'engineering',
           previewOnly: !canReplaceDirectly && inserted && record.editedSinceInsert,
         });
       });
@@ -677,6 +677,16 @@
             'Kept your original draft untouched (attachments detected or editor rejected auto-replace). Copy the refined prompt below.'
           )
         );
+      }
+
+      if (record.qualityWarnings && record.qualityWarnings.length > 0) {
+        const warnLine = el(
+          'p',
+          'pr-muted',
+          `Quality check (${record.qualityScore}/100): ${record.qualityWarnings.map((w) => w.replace(/_/g, ' ')).join(', ')}`
+        );
+        warnLine.style.marginTop = '6px';
+        diffContainer.appendChild(warnLine);
       }
 
       const grid = el('div', 'pr-diff-grid');
@@ -787,7 +797,9 @@
           latencyMs: result.latencyMs || 0,
           redactedCount: result.redactedCount || 0,
           threadContext,
-          isBlueprint: verbosityOverride === 'blueprint' || result.isBlueprint === true,
+          isBlueprint: verbosityOverride === 'engineering' || verbosityOverride === 'blueprint' || result.isBlueprint === true,
+          qualityScore: typeof result.qualityScore === 'number' ? result.qualityScore : 100,
+          qualityWarnings: Array.isArray(result.qualityWarnings) ? result.qualityWarnings : [],
           editor,
           editedSinceInsert: false,
         };

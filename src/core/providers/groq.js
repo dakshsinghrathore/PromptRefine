@@ -8,6 +8,7 @@
 
 import { PROVIDERS } from '../constants.js';
 import { ERROR_CODES, PromptRefineError, mapHttpError } from '../errors.js';
+import { getModeConfig } from '../mode-config.js';
 
 const META = PROVIDERS.groq;
 
@@ -40,12 +41,15 @@ export async function complete({
   systemPrompt,
   userMessage,
   jsonSchema,
+  mode = null,
   deepMode = false,
   timeoutMs = 25000,
   fetchImpl = globalThis.fetch,
 }) {
+  const resolvedMode = mode || (deepMode ? 'engineering' : 'detailed');
+  const profile = getModeConfig(resolvedMode).groq;
   const isGptOss = model.startsWith('openai/gpt-oss-');
-  const maxCompletionTokens = isGptOss ? (deepMode ? 4096 : 2048) : deepMode ? 2600 : 1200;
+  const maxCompletionTokens = isGptOss ? profile.gptOssMaxTokens : profile.standardMaxTokens;
 
   const body = {
     model,
@@ -53,7 +57,7 @@ export async function complete({
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
-    temperature: deepMode ? 0.3 : 0.25,
+    temperature: profile.temperature,
     max_completion_tokens: maxCompletionTokens,
     response_format: jsonSchema
       ? {
@@ -68,7 +72,7 @@ export async function complete({
   };
 
   if (isGptOss) {
-    body.reasoning_effort = deepMode ? 'medium' : 'low';
+    body.reasoning_effort = profile.gptOssReasoningEffort;
     body.reasoning_format = 'hidden';
   }
 

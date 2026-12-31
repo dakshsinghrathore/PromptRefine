@@ -8,6 +8,7 @@
 
 import { PROVIDERS } from '../constants.js';
 import { ERROR_CODES, PromptRefineError, mapHttpError } from '../errors.js';
+import { getModeConfig } from '../mode-config.js';
 
 const META = PROVIDERS.sarvam;
 
@@ -39,18 +40,20 @@ export async function complete({
   model = META.defaultModel,
   systemPrompt,
   userMessage,
+  mode = null,
   deepMode = false,
   timeoutMs = 25000,
   fetchImpl = globalThis.fetch,
 }) {
+  const profile = getModeConfig(mode || (deepMode ? 'engineering' : 'detailed')).sarvam;
   const body = {
     model,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
-    temperature: deepMode ? 0.3 : 0.25,
-    max_tokens: deepMode ? 3500 : 1600,
+    temperature: profile.temperature,
+    max_tokens: profile.maxTokens,
   };
 
   const response = await fetchWithTimeout(

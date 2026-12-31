@@ -104,7 +104,7 @@ export const DEFAULT_SETTINGS = {
     sarvam: 'sarvam-105b',
   },
   targetMode: 'auto', // 'auto' | 'standard' | 'reasoning'
-  verbosity: 'balanced', // 'concise' | 'balanced' | 'detailed' | 'blueprint'
+  verbosity: 'detailed', // 'quick' | 'detailed' | 'engineering' (legacy 'concise' | 'balanced' | 'blueprint' supported)
   allowClarification: true,
   includeThreadContext: true,
   detectSecrets: true,

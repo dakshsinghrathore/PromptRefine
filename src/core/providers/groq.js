@@ -2,7 +2,7 @@
  * Groq API provider (OpenAI-compatible REST endpoint).
  * Verified against console.groq.com/docs (Dec 2026):
  * - Endpoint: https://api.groq.com/openai/v1/chat/completions
- * - Free tier models: openai/gpt-oss-20b, openai/gpt-oss-120b, llama-3.1-8b-instant
+ * - Free tier models: openai/gpt-oss-20b, openai/gpt-oss-120b
  * - GPT-OSS models support reasoning_effort ('low'|'medium'|'high'), reasoning_format, max_completion_tokens
  */
 

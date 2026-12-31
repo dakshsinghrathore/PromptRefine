@@ -118,7 +118,14 @@
       const after = el.value.slice(selectionInfo.end);
       const combined = `${before}${text}${after}`;
       const res = replaceViaTextarea(el, combined);
-      moveCursorToEnd(el);
+      if (res.ok && typeof el.setSelectionRange === 'function') {
+        const endPos = selectionInfo.start + text.length;
+        try {
+          el.setSelectionRange(endPos, endPos);
+        } catch {
+          // ignore
+        }
+      }
       return { ok: res.ok, strategy: 'textarea-selection' };
     }
 
@@ -178,6 +185,24 @@
   function isContentEditable(el) {
     if (!el) return false;
     return el.isContentEditable === true || el.getAttribute?.('contenteditable') === 'true' || el.getAttribute?.('contenteditable') === '';
+  }
+
+  /**
+   * Detects framework-managed rich editors (Quill / ProseMirror) that own an internal
+   * document model (Delta / Node tree) where destructive DOM wipes trigger async resets.
+   */
+  function isFrameworkEditor(el) {
+    if (!el) return false;
+    const cls = el.classList;
+    if (cls?.contains?.('ql-editor') || cls?.contains?.('ProseMirror')) return true;
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest('rich-textarea, .ql-container, .ProseMirror')) return true;
+      } catch {
+        // ignore invalid selector environments
+      }
+    }
+    return false;
   }
 
   /**
@@ -320,22 +345,24 @@
   }
 
   /**
-   * Reads plain text preserving paragraph/line breaks from both textareas and rich editors.
+   * Reads text preserving exact line breaks, formatting-relevant whitespace, punctuation,
+   * and special characters. Strips only editor-internal zero-width spaces (\u200B) and
+   * normalizes CRLF -> LF.
    */
   function readElementText(el) {
     if (!el) return '';
     if (isTextInput(el)) {
-      return typeof el.value === 'string' ? el.value : '';
+      return typeof el.value === 'string' ? el.value.replace(/\r\n/g, '\n') : '';
     }
 
     // Prefer innerText when available in real browsers because it preserves visual line breaks
     // across ProseMirror <p> and Quill <p>/<br> blocks reliably.
     if (typeof el.innerText === 'string') {
       const normalized = el.innerText
-        .replace(/\u200B/g, '') // zero-width space used by some editors
+        .replace(/\u200B/g, '') // zero-width space used by Quill/ProseMirror
         .replace(/\r\n/g, '\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+        // Quill appends a single trailing newline for its sentinel <br> at the end of an editor
+        .replace(/\n$/, '');
       if (normalized.length > 0) return normalized;
     }
 
@@ -354,11 +381,12 @@
           if (text) lines.push(text);
         }
       }
-      const joined = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-      if (joined.length > 0) return joined;
+      const joined = lines.join('\n').replace(/\r\n/g, '\n');
+      // If the only node was an empty sentinel <p><br></p> / <br>, treat as empty
+      if (joined.trim().length > 0) return joined;
     }
 
-    return (el.textContent || '').replace(/\u200B/g, '').trim();
+    return (el.textContent || '').replace(/\u200B/g, '').replace(/\r\n/g, '\n');
   }
 
   function normalizeForCompare(str) {
@@ -369,6 +397,10 @@
       .trim();
   }
 
+  /**
+   * Strict replacement verifier: catches appended/duplicated text (e.g., original + refined)
+   * that looser `.includes()` checks could falsely accept!
+   */
   function verifyReplacement(el, expectedText) {
     const actual = readElementText(el);
     const normExpected = normalizeForCompare(expectedText);
@@ -380,22 +412,34 @@
     if (normActual === normExpected) {
       return { ok: true, actual };
     }
-    // Some rich editors strip trailing punctuation or alter whitespace inside paragraphs;
-    // verify high overlap at start and end without accepting empty/stale drafts.
-    const prefix = normExpected.slice(0, Math.min(40, normExpected.length));
-    const suffix = normExpected.slice(Math.max(0, normExpected.length - 40));
-    const lenRatio = normActual.length / Math.max(1, normExpected.length);
-    const ok = normActual.includes(prefix) && normActual.includes(suffix) && lenRatio >= 0.85 && lenRatio <= 1.15;
+    // Allow only tiny whitespace/punctuation normalization by rich editors while strictly
+    // requiring matching start AND end AND near-identical length (never allows old+new!).
+    const edgeLen = Math.min(40, normExpected.length);
+    const prefix = normExpected.slice(0, edgeLen);
+    const suffix = normExpected.slice(Math.max(0, normExpected.length - edgeLen));
+    const maxDelta = Math.max(4, Math.ceil(normExpected.length * 0.03));
+    const ok =
+      normActual.startsWith(prefix) &&
+      normActual.endsWith(suffix) &&
+      Math.abs(normActual.length - normExpected.length) <= maxDelta;
     return { ok, actual };
   }
 
-  function dispatchStandardInputEvents(el, text) {
+  function dispatchSelectionChange(doc) {
+    try {
+      doc?.dispatchEvent?.(new Event('selectionchange'));
+    } catch {
+      // ignore in restricted environments
+    }
+  }
+
+  function dispatchStandardInputEvents(el, text, inputType = 'insertReplacementText') {
     try {
       el.dispatchEvent(
         new InputEvent('input', {
           bubbles: true,
           cancelable: true,
-          inputType: 'insertText',
+          inputType,
           data: text,
         })
       );
@@ -405,21 +449,186 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function selectAllContentEditable(el) {
+  function focusEditorWithoutScroll(el) {
+    if (!el || typeof el.focus !== 'function') return;
     const doc = el.ownerDocument || global.document;
-    const win = doc.defaultView || global;
-    const selection = win.getSelection?.();
-    if (!selection || !doc.createRange) return false;
+    if (doc && doc.activeElement === el) return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+  }
 
-    const range = doc.createRange();
-    range.selectNodeContents(el);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    return true;
+  /**
+   * Selects ALL text inside the target editor using native browser Selection/Range APIs.
+   * Behaves like native Ctrl+A / Cmd+A (single Backspace clears; typing replaces immediately).
+   * Never selects outside the target editor.
+   */
+  function selectAllText(el) {
+    if (!el) return { ok: false };
+    const doc = el.ownerDocument || global.document;
+    const win = doc?.defaultView || global;
+
+    focusEditorWithoutScroll(el);
+
+    if (isTextInput(el)) {
+      const len = typeof el.value === 'string' ? el.value.length : 0;
+      try {
+        if (typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(0, len);
+          dispatchSelectionChange(doc);
+          const ok =
+            typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number'
+              ? el.selectionStart === 0 && el.selectionEnd === len
+              : true;
+          return { ok, length: len };
+        }
+        if (typeof el.select === 'function') {
+          el.select();
+          dispatchSelectionChange(doc);
+          return { ok: true, length: len };
+        }
+      } catch {
+        try {
+          el.select?.();
+          return { ok: true, length: len };
+        } catch {
+          return { ok: false };
+        }
+      }
+      return { ok: false };
+    }
+
+    if (!isContentEditable(el)) return { ok: false };
+    const selection = win?.getSelection?.();
+    if (!selection || !doc?.createRange) return { ok: false };
+
+    // Prefer Chromium's native selectAll when focused so selection aligns with text offsets
+    // (matching real Ctrl+A rather than wrapping raw <p> containers in Quill/ProseMirror).
+    if (typeof doc.execCommand === 'function') {
+      try {
+        const okCmd = doc.execCommand('selectAll', false, null);
+        if (okCmd && selection.rangeCount > 0) {
+          const ancestor = selection.getRangeAt(0).commonAncestorContainer;
+          const contained =
+            ancestor === el ||
+            (typeof el.contains === 'function' ? el.contains(ancestor) : true);
+          const hasText = normalizeForCompare(readElementText(el)).length > 0;
+          const selText = typeof selection.toString === 'function' ? selection.toString() : '';
+          if (contained && (!hasText || !selection.isCollapsed || normalizeForCompare(selText).length > 0)) {
+            dispatchSelectionChange(doc);
+            return { ok: true };
+          }
+        }
+      } catch {
+        // fall through to Range API
+      }
+    }
+
+    try {
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      dispatchSelectionChange(doc);
+
+      if (selection.rangeCount === 0) return { ok: false };
+      const ancestor = selection.getRangeAt(0).commonAncestorContainer;
+      const contained =
+        ancestor === el ||
+        (typeof el.contains === 'function' ? el.contains(ancestor) : true);
+      return { ok: contained };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  function selectAllContentEditable(el) {
+    return selectAllText(el).ok;
+  }
+
+  /**
+   * Explicitly clears a contenteditable editor before Phase-2 retry insertion.
+   * For framework editors (Quill / ProseMirror), never wipes raw DOM nodes to zero children,
+   * because removing the sentinel <p><br></p> can desync the editor model and wipe async.
+   */
+  function clearContentEditable(el, options = {}) {
+    const allowDomWipe = options.allowDomWipe !== false && !isFrameworkEditor(el);
+    const doc = el.ownerDocument || global.document;
+    focusEditorWithoutScroll(el);
+    selectAllContentEditable(el);
+
+    if (doc && typeof doc.execCommand === 'function') {
+      try {
+        doc.execCommand('delete', false, null);
+        dispatchSelectionChange(doc);
+        if (normalizeForCompare(readElementText(el)) === '') {
+          return true;
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    if (!allowDomWipe) {
+      return normalizeForCompare(readElementText(el)) === '';
+    }
+
+    // Last-resort DOM wipe (strictly inside plain non-framework contenteditable)
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+    el.classList?.add?.('ql-blank');
+    dispatchSelectionChange(doc);
+    return normalizeForCompare(readElementText(el)) === '';
+  }
+
+  /**
+   * Attempts native single-step Undo (identical to Ctrl+Z / Cmd+Z) and verifies strictly
+   * that the editor now matches expectedText. Keeps Quill/ProseMirror Delta stacks intact.
+   */
+  function tryNativeUndo(el, expectedText) {
+    if (!el) return { ok: false, strategy: 'none' };
+    const doc = el.ownerDocument || global.document;
+    if (!doc || typeof doc.execCommand !== 'function') {
+      return { ok: false, strategy: 'undo-unsupported' };
+    }
+    focusEditorWithoutScroll(el);
+    try {
+      doc.execCommand('undo', false, null);
+    } catch {
+      return { ok: false, strategy: 'undo-error' };
+    }
+    if (verifyReplacement(el, expectedText).ok) {
+      return { ok: true, strategy: 'native-undo' };
+    }
+    return { ok: false, strategy: 'undo-mismatch' };
   }
 
   function replaceViaTextarea(el, text) {
-    el.focus?.();
+    const doc = el.ownerDocument || global.document;
+    focusEditorWithoutScroll(el);
+
+    // 1. Try native execCommand first so Ctrl+Z / Cmd+Z undoes the whole replacement atomically
+    if (doc && typeof doc.execCommand === 'function') {
+      try {
+        const len = typeof el.value === 'string' ? el.value.length : 0;
+        if (typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(0, len);
+        } else {
+          el.select?.();
+        }
+        const okCmd = doc.execCommand('insertText', false, text);
+        if (okCmd && verifyReplacement(el, text).ok) {
+          return { ok: true, strategy: 'textarea-execCommand', atomic: true };
+        }
+      } catch {
+        // fall through to prototype setter
+      }
+    }
+
+    // 2. Native prototype setter fallback (syncs React/Vue controlled state reliably)
     const proto =
       el.tagName?.toUpperCase() === 'TEXTAREA'
         ? global.HTMLTextAreaElement?.prototype
@@ -430,38 +639,54 @@
     } else {
       el.value = text;
     }
-    dispatchStandardInputEvents(el, text);
-    return verifyReplacement(el, text);
+    dispatchStandardInputEvents(el, text, 'insertReplacementText');
+    const res = verifyReplacement(el, text);
+    return { ok: res.ok, strategy: 'textarea-setter', atomic: false };
   }
 
-  function replaceViaPasteEvent(el, text) {
+  function dispatchSyntheticPaste(el, text) {
+    if (typeof global.ClipboardEvent !== 'function' || typeof global.DataTransfer !== 'function') {
+      return false;
+    }
+    const dt = new global.DataTransfer();
+    dt.setData('text/plain', text);
+    const pasteEvent = new global.ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    el.dispatchEvent(pasteEvent);
+    return true;
+  }
+
+  function replaceViaPasteEvent(el, text, { atomic = true } = {}) {
     if (typeof global.ClipboardEvent !== 'function' || typeof global.DataTransfer !== 'function') {
       return { ok: false };
     }
     try {
+      focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
-      const dt = new global.DataTransfer();
-      dt.setData('text/plain', text);
-      const pasteEvent = new global.ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt,
-      });
-      el.dispatchEvent(pasteEvent);
-      return verifyReplacement(el, text);
+      dispatchSyntheticPaste(el, text);
+      const res = verifyReplacement(el, text);
+      return { ok: res.ok, atomic };
     } catch {
       return { ok: false };
     }
   }
 
-  function replaceViaExecCommand(el, text) {
+  function replaceViaExecCommand(el, text, { atomic = true } = {}) {
     const doc = el.ownerDocument || global.document;
     if (!doc || typeof doc.execCommand !== 'function') return { ok: false };
     try {
+      focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
       doc.execCommand('insertText', false, text);
-      dispatchStandardInputEvents(el, text);
-      return verifyReplacement(el, text);
+      const res = verifyReplacement(el, text);
+      if (res.ok) {
+        if (text.length > 0) el.classList?.remove?.('ql-blank');
+        return { ok: true, atomic };
+      }
+      return { ok: false };
     } catch {
       return { ok: false };
     }
@@ -482,70 +707,92 @@
       }
       el.appendChild(p);
     }
-    dispatchStandardInputEvents(el, text);
+    if (text.length > 0) {
+      el.classList?.remove?.('ql-blank');
+    } else {
+      el.classList?.add?.('ql-blank');
+    }
+    dispatchStandardInputEvents(el, text, 'insertReplacementText');
     return verifyReplacement(el, text);
   }
 
-  function moveCursorToEnd(el) {
-    try {
-      const doc = el.ownerDocument || global.document;
-      const win = doc.defaultView || global;
-      if (isTextInput(el) && typeof el.setSelectionRange === 'function') {
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-        return;
-      }
-      const selection = win.getSelection?.();
-      if (selection && doc.createRange) {
-        const range = doc.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-    } catch {
-      // Non-critical cursor positioning error
-    }
-  }
-
   /**
-   * Safely replaces text inside a textarea or contenteditable editor using ordered fallbacks.
-   * Never mutates unrelated nodes or submits the form.
+   * Completely replaces ALL text inside a textarea, input, or contenteditable editor.
+   * Phase 1 tries ONLY non-destructive atomic strategies (preserving existing text and Ctrl+Z).
+   * Phase 2 clears once via execCommand('delete') (no raw DOM wipe on Quill/ProseMirror) and retries.
+   * Phase 3 (direct <p> DOM write) runs ONLY on plain non-framework contenteditable elements,
+   * so Quill/ProseMirror can never report a false-positive ok before wiping content asynchronously.
    */
   function replaceElementText(el, newText, options = {}) {
-    if (!el) return { ok: false, strategy: 'none', error: 'No input element found.' };
-    const text = typeof newText === 'string' ? newText : '';
+    if (!el) return { ok: false, strategy: 'none', selected: false, error: 'No input element found.' };
+    const text = typeof newText === 'string' ? newText.replace(/\r\n/g, '\n') : '';
+    const selectAfter = options.selectAfter !== false;
 
     if (isTextInput(el)) {
       const res = replaceViaTextarea(el, text);
-      moveCursorToEnd(el);
-      return { ok: res.ok, strategy: 'textarea-setter' };
+      const selected = res.ok && selectAfter ? selectAllText(el).ok : false;
+      return { ok: res.ok, strategy: res.strategy, selected, atomic: Boolean(res.atomic) };
     }
 
     if (!isContentEditable(el)) {
-      return { ok: false, strategy: 'unsupported', error: 'Element is not editable.' };
+      return { ok: false, strategy: 'unsupported', selected: false, error: 'Element is not editable.' };
     }
 
-    el.focus?.();
-
+    const previousText = readElementText(el);
+    const frameworkEditor = isFrameworkEditor(el);
     const preferredOrder = options.preferredOrder || ['execCommand', 'paste', 'dom'];
+    const interactiveStrategies = preferredOrder.filter((s) => s === 'execCommand' || s === 'paste');
 
-    for (const strategy of preferredOrder) {
-      let res = { ok: false };
-      if (strategy === 'paste') {
-        res = replaceViaPasteEvent(el, text);
-      } else if (strategy === 'execCommand') {
-        res = replaceViaExecCommand(el, text);
-      } else if (strategy === 'dom') {
-        res = replaceViaParagraphNodes(el, text);
-      }
+    focusEditorWithoutScroll(el);
+
+    // Phase 1: Non-destructive atomic attempts (never deletes existing text before trying next strategy)
+    for (const strategy of interactiveStrategies) {
+      const res =
+        strategy === 'paste'
+          ? replaceViaPasteEvent(el, text, { atomic: true })
+          : replaceViaExecCommand(el, text, { atomic: true });
       if (res.ok) {
-        moveCursorToEnd(el);
-        return { ok: true, strategy };
+        const selected = selectAfter ? selectAllText(el).ok : false;
+        return { ok: true, strategy, selected, atomic: true };
       }
     }
 
-    return { ok: false, strategy: 'exhausted', error: 'Could not verify text replacement inside editor.' };
+    // Phase 2: One controlled clear + retry (prevents appending on quirky editors without raw DOM wipe on Quill/ProseMirror)
+    if (interactiveStrategies.length > 0 && (previousText.length > 0 || text.length > 0)) {
+      clearContentEditable(el, { allowDomWipe: !frameworkEditor });
+      for (const strategy of interactiveStrategies) {
+        const res =
+          strategy === 'paste'
+            ? replaceViaPasteEvent(el, text, { atomic: false })
+            : replaceViaExecCommand(el, text, { atomic: false });
+        if (res.ok) {
+          const selected = selectAfter ? selectAllText(el).ok : false;
+          return { ok: true, strategy, selected, atomic: false };
+        }
+      }
+    }
+
+    // Phase 3: Direct DOM <p> fallback ONLY for non-framework plain contenteditable editors
+    if (preferredOrder.includes('dom') && !frameworkEditor) {
+      const res = replaceViaParagraphNodes(el, text);
+      if (res.ok) {
+        const selected = selectAfter ? selectAllText(el).ok : false;
+        return { ok: true, strategy: 'dom', selected, atomic: false };
+      }
+    }
+
+    // Safety net: if Phase 2 left the editor blank while replacing non-empty text, attempt to restore previousText
+    if (normalizeForCompare(previousText).length > 0 && normalizeForCompare(readElementText(el)) === '') {
+      for (const strategy of interactiveStrategies) {
+        const rollback =
+          strategy === 'paste'
+            ? replaceViaPasteEvent(el, previousText, { atomic: false })
+            : replaceViaExecCommand(el, previousText, { atomic: false });
+        if (rollback.ok) break;
+      }
+    }
+
+    return { ok: false, strategy: 'exhausted', selected: false, atomic: false, error: 'Could not verify full text replacement inside editor.' };
   }
 
   /**
@@ -590,8 +837,14 @@
       hasAttachments(el = this.findInput()) {
         return hasEmbeddedAttachments(el);
       },
-      replaceText(el, text) {
-        return replaceElementText(el, text, { preferredOrder: config.preferredOrder });
+      replaceText(el, text, options = {}) {
+        return replaceElementText(el, text, { ...options, preferredOrder: config.preferredOrder });
+      },
+      tryUndo(el, expectedText) {
+        return tryNativeUndo(el, expectedText);
+      },
+      selectAll(el = this.findInput()) {
+        return selectAllText(el);
       },
       verifyText(el, expectedText) {
         return verifyReplacement(el, expectedText);
@@ -612,10 +865,14 @@
     replaceSelectionInEditor,
     isTextInput,
     isContentEditable,
+    isFrameworkEditor,
     hasEmbeddedAttachments,
     readElementText,
     readRecentContext,
     replaceElementText,
+    tryNativeUndo,
+    selectAllText,
+    clearContentEditable,
     verifyReplacement,
     normalizeForCompare,
     createAdapter,

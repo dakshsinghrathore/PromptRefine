@@ -25,7 +25,11 @@
     showFloatingButton: true,
     includeThreadContext: true,
     busy: false,
-    lastResult: null, // { originalDraft, refinedDraft, category, reason, latencyMs, redactedCount, editor, editedSinceInsert }
+    isApplyingChange: false,
+    lastResult: null, // { originalDraft, refinedDraft, category, reason, latencyMs, redactedCount, editor, inserted }
+    lastUrl: global.location?.href || '',
+    pendingSelectCancel: null,
+    pendingSettleCancel: null,
     toastTimer: null,
     rafId: null,
   };
@@ -170,10 +174,15 @@
   const fab = el('button', 'pr-fab pr-interactive pr-hidden');
   fab.type = 'button';
   fab.title = 'Refine prompt (Alt+Shift+P)';
+  fab.setAttribute('aria-label', 'Refine prompt (Alt+Shift+P)');
   const fabIcon = el('span', 'pr-fab-icon');
   fabIcon.appendChild(createBrandMarkIcon());
   const fabLabel = el('span', '', 'Refine');
   fab.append(fabIcon, fabLabel);
+  // Prevent mousedown from blurring the chat editor before refinement reads/replaces it
+  fab.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
   fab.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -182,6 +191,14 @@
   root.appendChild(fab);
 
   const panelSlot = el('div');
+  // Prevent clicking floating panel action buttons (Restore Original, Copy, Deeper, etc.)
+  // from blurring the chat editor; text <input> elements inside Quick Clarify remain focusable.
+  panelSlot.addEventListener('mousedown', (e) => {
+    const target = e.target;
+    if (target && typeof target.closest === 'function' && target.closest('button')) {
+      e.preventDefault();
+    }
+  });
   root.appendChild(panelSlot);
 
   const toastSlot = el('div');
@@ -328,10 +345,85 @@
     fab.classList.remove('pr-hidden');
   }
 
+  function clearUndoState({ dismissPanel = false } = {}) {
+    cancelScheduledSelectAll();
+    cancelScheduledSettleGuard();
+    state.lastResult = null;
+    if (dismissPanel && panelSlot.hasChildNodes() && !panelSlot.firstElementChild?.dataset?.busyPill) {
+      clearPanel();
+      scheduleReposition();
+    }
+  }
+
+  function cancelScheduledSettleGuard() {
+    if (typeof state.pendingSettleCancel === 'function') {
+      state.pendingSettleCancel();
+      state.pendingSettleCancel = null;
+    }
+  }
+
+  function cancelScheduledSelectAll() {
+    if (typeof state.pendingSelectCancel === 'function') {
+      state.pendingSelectCancel();
+      state.pendingSelectCancel = null;
+    }
+  }
+
+  /**
+   * Ensures the newly inserted/restored prompt stays natively selected even if a rich editor
+   * (e.g., Gemini Quill / ProseMirror) settles its selection model one frame later.
+   * Immediately cancels if the user presses a key, clicks, or starts composing.
+   */
+  function applyAndConfirmSelectAll(editor) {
+    cancelScheduledSelectAll();
+    if (!editor || !state.adapter?.selectAll || !document.contains(editor)) return;
+
+    state.adapter.selectAll(editor);
+
+    let cancelled = false;
+    let rafId = null;
+    const cancel = () => {
+      cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      editor.removeEventListener('keydown', cancel);
+      editor.removeEventListener('pointerdown', cancel);
+      editor.removeEventListener('compositionstart', cancel);
+    };
+
+    editor.addEventListener('keydown', cancel, { once: true });
+    editor.addEventListener('pointerdown', cancel, { once: true });
+    editor.addEventListener('compositionstart', cancel, { once: true });
+
+    rafId = requestAnimationFrame(() => {
+      if (!cancelled && document.contains(editor) && document.activeElement === editor) {
+        state.adapter.selectAll(editor);
+      }
+      cancel();
+      if (state.pendingSelectCancel === cancel) state.pendingSelectCancel = null;
+    });
+
+    state.pendingSelectCancel = cancel;
+  }
+
+  function normalizeCompare(str) {
+    const fn = global.__PromptRefineAdapters?.base?.normalizeForCompare;
+    if (typeof fn === 'function') return fn(str);
+    return (str || '').replace(/\u200B/g, '').replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+  }
+
   function scheduleReposition() {
     if (state.rafId !== null) return;
     state.rafId = requestAnimationFrame(() => {
       state.rafId = null;
+      // Clear stale undo state immediately on SPA navigation (e.g., new conversation)
+      const currentUrl = global.location?.href || '';
+      if (currentUrl && currentUrl !== state.lastUrl) {
+        state.lastUrl = currentUrl;
+        clearUndoState({ dismissPanel: true });
+      }
       updateFabPosition();
       const openPanel = panelSlot.firstElementChild;
       if (openPanel && state.activeEditor) {
@@ -348,18 +440,21 @@
       // ignore read-only dataset
     }
     editor.addEventListener('input', () => {
+      if (state.isApplyingChange) return;
       if (!state.lastResult || state.lastResult.editor !== editor) return;
+      if (!state.lastResult.inserted) return;
       const current = state.adapter.readText(editor);
-      if (current !== state.lastResult.refinedDraft) {
-        state.lastResult.editedSinceInsert = true;
+      // Meaningful edit invalidates the temporary Restore Original state cleanly (no stale Undo!)
+      if (normalizeCompare(current) !== normalizeCompare(state.lastResult.refinedDraft)) {
+        clearUndoState({ dismissPanel: true });
       }
     });
   }
 
-  async function copyToClipboard(text) {
+  async function copyToClipboard(text, label = 'refined prompt') {
     try {
       await navigator.clipboard.writeText(text);
-      showToast('Copied refined prompt to clipboard.', 'success', 2400);
+      showToast(`Copied ${label} to clipboard.`, 'success', 2400);
       return true;
     } catch {
       // Legacy fallback
@@ -373,7 +468,7 @@
         const ok = document.execCommand('copy');
         document.body.removeChild(temp);
         if (ok) {
-          showToast('Copied refined prompt to clipboard.', 'success', 2400);
+          showToast(`Copied ${label} to clipboard.`, 'success', 2400);
           return true;
         }
       } catch {
@@ -555,6 +650,83 @@
     scheduleReposition();
   }
 
+  function scheduleSettleGuard(editor, expectedText, onLost) {
+    cancelScheduledSettleGuard();
+    if (!editor || !document.contains(editor)) return;
+    let cancelled = false;
+    let timerId = null;
+    const cleanup = () => {
+      cancelled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      editor.removeEventListener('keydown', cancel);
+      editor.removeEventListener('pointerdown', cancel);
+      editor.removeEventListener('compositionstart', cancel);
+    };
+    const cancel = () => {
+      cleanup();
+      if (state.pendingSettleCancel === cancel) state.pendingSettleCancel = null;
+    };
+    editor.addEventListener('keydown', cancel, { once: true });
+    editor.addEventListener('pointerdown', cancel, { once: true });
+    editor.addEventListener('compositionstart', cancel, { once: true });
+
+    timerId = setTimeout(() => {
+      const wasCancelled = cancelled;
+      cancel();
+      if (wasCancelled || !document.contains(editor)) return;
+      const current = state.adapter.readText(editor);
+      if (normalizeCompare(current) !== normalizeCompare(expectedText)) {
+        onLost(current);
+      }
+    }, 120);
+
+    state.pendingSettleCancel = cancel;
+  }
+
+  function renderRecoveryPanel(originalDraft, refinedDraft, editor, message) {
+    clearPanel();
+    const panel = el('div', 'pr-panel pr-interactive');
+    const header = el('div', 'pr-panel-header pr-row pr-between');
+    const title = el('div', 'pr-title');
+    title.append(el('span', 'pr-badge pr-badge-warn', 'Drafts Saved'), el('span', '', 'Manual copy ready'));
+    const closeBtn = el('button', 'pr-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      clearPanel();
+      scheduleReposition();
+    });
+    header.append(title, closeBtn);
+
+    const body = el('div', 'pr-panel-body');
+    body.appendChild(el('p', 'pr-text', message));
+    const grid = el('div', 'pr-diff-grid');
+    const origBox = el('div', 'pr-diff-box');
+    origBox.appendChild(el('div', 'pr-diff-label', 'Original prompt'));
+    origBox.appendChild(el('pre', 'pr-diff-pre', originalDraft));
+    const refBox = el('div', 'pr-diff-box');
+    refBox.appendChild(el('div', 'pr-diff-label', 'Refined prompt'));
+    refBox.appendChild(el('pre', 'pr-diff-pre', refinedDraft));
+    grid.append(origBox, refBox);
+    body.appendChild(grid);
+
+    const actions = el('div', 'pr-panel-footer');
+    const copyRefBtn = el('button', 'pr-btn', 'Copy Refined');
+    copyRefBtn.type = 'button';
+    copyRefBtn.addEventListener('click', () => copyToClipboard(refinedDraft));
+    const copyOrigBtn = el('button', 'pr-btn pr-btn-primary', 'Copy Original');
+    copyOrigBtn.type = 'button';
+    copyOrigBtn.addEventListener('click', () => copyToClipboard(originalDraft, 'original prompt'));
+    actions.append(copyRefBtn, copyOrigBtn);
+
+    panel.append(header, body, actions);
+    panelSlot.appendChild(panel);
+    positionElementAboveEditor(panel, state.adapter?.getAnchorRect(editor));
+    scheduleReposition();
+  }
+
   function renderPostRefineBar(record, inserted) {
     clearPanel();
     const panel = el('div', `pr-panel pr-interactive${inserted ? ' pr-compact' : ''}`);
@@ -573,30 +745,72 @@
     const controls = el('div', 'pr-row');
 
     if (inserted) {
-      const undoBtn = el('button', 'pr-btn', 'Undo');
+      const undoBtn = el('button', 'pr-btn', 'Restore Original');
       undoBtn.type = 'button';
+      undoBtn.setAttribute('aria-label', 'Restore original prompt');
+      undoBtn.title = 'Restore your exact original prompt (Ctrl+Z may also work in this editor)';
       undoBtn.addEventListener('click', () => {
-        if (record.editedSinceInsert) {
-          const confirmed = window.confirm(
-            'You edited the refined prompt after insertion. Restore the original draft anyway?'
-          );
-          if (!confirmed) return;
-        }
-        const targetEditor = document.contains(record.editor) ? record.editor : state.adapter.findInput();
-        if (!targetEditor) {
-          showToast('Editor is no longer active. Copying original draft to clipboard.', 'info', 3600);
-          copyToClipboard(record.originalDraft);
+        if (!state.lastResult || state.lastResult !== record) {
+          clearPanel();
           return;
         }
-        const restoreRes = state.adapter.replaceText(targetEditor, record.originalDraft);
+        const originalToRestore = record.originalDraft;
+        const refinedBackup = record.refinedDraft;
+        const targetEditor = document.contains(record.editor) ? record.editor : null;
+        if (!targetEditor) {
+          clearUndoState({ dismissPanel: false });
+          copyToClipboard(originalToRestore, 'original prompt');
+          renderRecoveryPanel(
+            originalToRestore,
+            refinedBackup,
+            record.editor,
+            'Original chat editor is no longer active. Both prompts are preserved below.'
+          );
+          return;
+        }
+
+        state.isApplyingChange = true;
+        let restoreRes = { ok: false };
+        try {
+          // Prefer native single-step Undo when our refinement used an atomic insert/paste
+          // so Quill/ProseMirror Delta history stays completely synchronized.
+          if (record.atomic && typeof state.adapter.tryUndo === 'function') {
+            const undoRes = state.adapter.tryUndo(targetEditor, originalToRestore);
+            if (undoRes.ok) {
+              restoreRes = undoRes;
+            }
+          }
+          if (!restoreRes.ok) {
+            restoreRes = state.adapter.replaceText(targetEditor, originalToRestore, { selectAfter: true });
+          }
+        } finally {
+          setTimeout(() => {
+            state.isApplyingChange = false;
+          }, 0);
+        }
+
         if (restoreRes.ok) {
-          state.lastResult = null;
-          clearPanel();
-          showToast('Original draft restored.', 'info', 2400);
-          scheduleReposition();
+          clearUndoState({ dismissPanel: true });
+          applyAndConfirmSelectAll(targetEditor);
+          showToast('Original prompt restored and selected.', 'info', 2400);
+          // Catch async framework resets (e.g., Quill MutationObserver clearing the composer)
+          scheduleSettleGuard(targetEditor, originalToRestore, () => {
+            renderRecoveryPanel(
+              originalToRestore,
+              refinedBackup,
+              targetEditor,
+              'The editor cleared the text right after restore. Both your original and refined prompts are saved below.'
+            );
+          });
         } else {
-          showToast('Could not auto-restore draft. Copying original to clipboard instead.', 'error', 4000);
-          copyToClipboard(record.originalDraft);
+          clearUndoState({ dismissPanel: false });
+          copyToClipboard(originalToRestore, 'original prompt');
+          renderRecoveryPanel(
+            originalToRestore,
+            refinedBackup,
+            targetEditor,
+            'Could not auto-restore into this editor. Both your original and refined prompts are saved below.'
+          );
         }
       });
       controls.appendChild(undoBtn);
@@ -614,24 +828,34 @@
       deeperBtn.addEventListener('click', () => {
         if (state.busy) return;
         const targetEditor = document.contains(record.editor) ? record.editor : state.adapter.findInput();
-        // If previously inserted and untouched, restore original first so replaceText sees exact draft
         const canReplaceDirectly =
           inserted &&
-          !record.editedSinceInsert &&
           targetEditor &&
-          state.adapter.readText(targetEditor).trim() === record.refinedDraft.trim();
+          normalizeCompare(state.adapter.readText(targetEditor)) === normalizeCompare(record.refinedDraft);
+        let restoredOriginal = false;
         if (canReplaceDirectly) {
-          state.adapter.replaceText(targetEditor, record.originalDraft);
+          state.isApplyingChange = true;
+          try {
+            restoredOriginal = Boolean(
+              state.adapter.replaceText(targetEditor, record.originalDraft, { selectAfter: false })?.ok
+            );
+          } finally {
+            setTimeout(() => {
+              state.isApplyingChange = false;
+            }, 0);
+          }
         }
-        clearPanel();
+        const savedOriginal = record.originalDraft;
+        const savedContext = record.threadContext || '';
+        clearUndoState({ dismissPanel: true });
         sendRefineRequest({
-          draft: record.originalDraft,
-          fullOriginal: record.originalDraft,
+          draft: savedOriginal,
+          fullOriginal: savedOriginal,
           selectionInfo: null,
-          threadContext: record.threadContext || '',
+          threadContext: savedContext,
           editor: targetEditor || record.editor,
           verbosityOverride: 'engineering',
-          previewOnly: !canReplaceDirectly && inserted && record.editedSinceInsert,
+          previewOnly: (!canReplaceDirectly || !restoredOriginal) && inserted,
         });
       });
       controls.appendChild(deeperBtn);
@@ -769,28 +993,62 @@
       }
 
       if (result.action === 'refine' && result.refinedPrompt) {
-        // Avoid destructively overwriting if the composer holds inline images or mentions
-        const hasAttachments = state.adapter.hasAttachments(editor);
-        let inserted = false;
+        const editorConnected = Boolean(editor && document.contains(editor));
+        const hasAttachments = editorConnected ? state.adapter.hasAttachments(editor) : false;
+        const activeEl = document.activeElement;
+        const base = global.__PromptRefineAdapters?.base;
+        const focusMovedToOtherInput = Boolean(
+          activeEl &&
+          activeEl !== editor &&
+          activeEl !== document.body &&
+          activeEl !== document.documentElement &&
+          activeEl !== hostEl &&
+          base &&
+          (base.isTextInput(activeEl) || base.isContentEditable(activeEl))
+        );
 
-        if (!hasAttachments && !previewOnly) {
-          if (selectionInfo && state.adapter.replaceSelection) {
-            const replaceRes = state.adapter.replaceSelection(editor, selectionInfo, result.refinedPrompt);
-            inserted = Boolean(replaceRes.ok);
-          } else {
-            // Verify editor wasn't wiped/changed drastically during the API request
-            const currentDraft = state.adapter.readText(editor).trim();
-            if (currentDraft === draft) {
-              const replaceRes = state.adapter.replaceText(editor, result.refinedPrompt);
-              inserted = Boolean(replaceRes.ok);
-            } else {
-              showToast('Draft changed while refining. Showing refined preview instead of overwriting.', 'info', 4500);
+        let inserted = false;
+        let insertAtomic = false;
+
+        if (!editorConnected) {
+          showToast('Target chat editor changed during refinement. Showing preview so your text stays safe.', 'info', 4500);
+        } else if (focusMovedToOtherInput) {
+          showToast('Focus moved to another input while refining. Showing preview instead of switching focus.', 'info', 4500);
+        } else if (!hasAttachments && !previewOnly) {
+          // Verify editor still holds the exact original draft before replacing
+          const currentDraft = state.adapter.readText(editor);
+          if (normalizeCompare(currentDraft) === normalizeCompare(fullOriginal)) {
+            state.isApplyingChange = true;
+            let replaceRes;
+            try {
+              // Always replace the ENTIRE prompt and select all newly inserted text
+              replaceRes = state.adapter.replaceText(editor, result.refinedPrompt, { selectAfter: true });
+            } finally {
+              setTimeout(() => {
+                state.isApplyingChange = false;
+              }, 0);
             }
+            inserted = Boolean(replaceRes.ok);
+            insertAtomic = Boolean(replaceRes.atomic);
+            if (inserted) {
+              applyAndConfirmSelectAll(editor);
+              scheduleSettleGuard(editor, result.refinedPrompt, () => {
+                state.lastResult = null;
+                renderRecoveryPanel(
+                  fullOriginal,
+                  result.refinedPrompt,
+                  editor,
+                  'The editor cleared the text right after refinement. Both your original and refined prompts are saved below.'
+                );
+              });
+            }
+          } else {
+            showToast('Draft changed while refining. Showing refined preview instead of overwriting.', 'info', 4500);
           }
         }
 
         const record = {
-          originalDraft: selectionInfo ? fullOriginal : draft,
+          originalDraft: fullOriginal,
           refinedDraft: result.refinedPrompt,
           category: result.category || 'general',
           reason: result.reason || '',
@@ -801,9 +1059,10 @@
           qualityScore: typeof result.qualityScore === 'number' ? result.qualityScore : 100,
           qualityWarnings: Array.isArray(result.qualityWarnings) ? result.qualityWarnings : [],
           editor,
-          editedSinceInsert: false,
+          inserted,
+          atomic: insertAtomic,
         };
-        state.lastResult = record;
+        state.lastResult = inserted ? record : null;
         renderPostRefineBar(record, inserted);
       }
     } catch {
@@ -831,17 +1090,15 @@
     state.activeEditor = editor;
     attachEditTracker(editor);
 
-    const fullText = state.adapter.readText(editor).trim();
-    const sel = state.adapter.getSelection ? state.adapter.getSelection(editor) : null;
-
-    // If the user explicitly highlighted a subsection inside the editor, refine only that selection!
-    const useSelection = sel && sel.text.length >= 4 && sel.text.length < fullText.length;
-    const draft = useSelection ? sel.text : fullText;
-
-    if (!draft) {
+    // Always capture the COMPLETE original prompt exactly (preserving line breaks & internal whitespace)
+    const fullText = state.adapter.readText(editor);
+    if (!fullText.trim()) {
       showToast('Type a prompt draft first before pressing Alt+Shift+P.', 'info', 3000);
       return;
     }
+
+    // Starting a new refinement invalidates any prior Undo state cleanly
+    clearUndoState({ dismissPanel: false });
 
     const threadContext =
       state.includeThreadContext && state.adapter.getRecentContext
@@ -850,9 +1107,9 @@
 
     clearPanel();
     sendRefineRequest({
-      draft,
+      draft: fullText,
       fullOriginal: fullText,
-      selectionInfo: useSelection ? sel : null,
+      selectionInfo: null,
       threadContext,
       editor,
     });

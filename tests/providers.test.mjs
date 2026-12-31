@@ -46,7 +46,7 @@ test('Groq falls back to json_object when strict json_schema returns 400', async
   const calls = [];
   const content = await groq.complete({
     apiKey: 'gsk_test1234567890',
-    model: 'llama-3.1-8b-instant',
+    model: 'openai/gpt-oss-120b',
     systemPrompt: 'sys',
     userMessage: 'usr',
     jsonSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },

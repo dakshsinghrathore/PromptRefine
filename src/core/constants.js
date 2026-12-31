@@ -44,11 +44,6 @@ export const PROVIDERS = {
         label: 'GPT-OSS 120B (Best Depth & Blueprints, Free)',
         isReasoning: true,
       },
-      {
-        id: 'llama-3.1-8b-instant',
-        label: 'Llama 3.1 8B Instant (Ultra-fast, Free)',
-        isReasoning: false,
-      },
     ],
     privacyNote:
       'Prompts are sent directly from your browser service worker to Groq (api.groq.com). Do not include passwords or secrets.',

@@ -409,7 +409,10 @@ export async function refinePrompt({
   const providerId = PROVIDERS[settings.provider] ? settings.provider : DEFAULT_SETTINGS.provider;
   const providerMeta = PROVIDERS[providerId];
   const provider = getProvider(providerId);
-  const model = settings.models?.[providerId] || providerMeta.defaultModel;
+  const requestedModel = settings.models?.[providerId];
+  const model = providerMeta.models.some((m) => m.id === requestedModel)
+    ? requestedModel
+    : providerMeta.defaultModel;
 
   if (!apiKey || !apiKey.trim()) {
     throw new PromptRefineError(

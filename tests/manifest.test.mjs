@@ -66,6 +66,8 @@ test('manifest enforces minimum permissions (no <all_urls>)', () => {
   assert.ok(!manifest.host_permissions.includes('<all_urls>'));
   assert.ok(!manifest.permissions.includes('<all_urls>'));
   assert.ok(!manifest.permissions.includes('tabs'));
+  assert.ok(!manifest.permissions.includes('commands'));
+  assert.ok(manifest.commands && manifest.commands['refine-prompt']);
   assert.deepEqual(
     manifest.host_permissions.sort(),
     [

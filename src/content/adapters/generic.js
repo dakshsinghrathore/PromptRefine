@@ -49,8 +49,14 @@
     hasAttachments(el = this.findInput()) {
       return ns.base.hasEmbeddedAttachments(el);
     },
-    replaceText(el, text) {
-      return ns.base.replaceElementText(el, text, { preferredOrder: ['paste', 'execCommand', 'dom'] });
+    replaceText(el, text, options = {}) {
+      return ns.base.replaceElementText(el, text, { ...options, preferredOrder: ['paste', 'execCommand', 'dom'] });
+    },
+    tryUndo(el, expectedText) {
+      return ns.base.tryNativeUndo(el, expectedText);
+    },
+    selectAll(el = this.findInput()) {
+      return ns.base.selectAllText(el);
     },
     verifyText(el, expectedText) {
       return ns.base.verifyReplacement(el, expectedText);

@@ -6,6 +6,28 @@ import vm from 'node:vm';
 
 const ADAPTERS_DIR = path.resolve(import.meta.dirname, '..', 'src', 'content', 'adapters');
 
+function createClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...names) => names.forEach((n) => set.add(n)),
+    remove: (...names) => names.forEach((n) => set.delete(n)),
+    contains: (name) => set.has(name),
+    toggle: (name, force) => {
+      if (force === undefined) {
+        if (set.has(name)) {
+          set.delete(name);
+          return false;
+        }
+        set.add(name);
+        return true;
+      }
+      if (force) set.add(name);
+      else set.delete(name);
+      return force;
+    },
+  };
+}
+
 function createMockElement(tagName, attrs = {}) {
   const listeners = new Map();
   const children = [];
@@ -13,7 +35,10 @@ function createMockElement(tagName, attrs = {}) {
     tagName: tagName.toUpperCase(),
     type: attrs.type || '',
     value: attrs.value || '',
+    selectionStart: attrs.selectionStart ?? 0,
+    selectionEnd: attrs.selectionEnd ?? 0,
     isContentEditable: attrs.contenteditable === 'true',
+    classList: createClassList(attrs.classes || []),
     dataset: {},
     style: {},
     childNodes: children,
@@ -32,6 +57,13 @@ function createMockElement(tagName, attrs = {}) {
     },
     _text: attrs.text || '',
     getAttribute: (k) => attrs[k] ?? null,
+    contains(target) {
+      if (target === this) return true;
+      for (const c of children) {
+        if (c === target || (typeof c.contains === 'function' && c.contains(target))) return true;
+      }
+      return false;
+    },
     appendChild(child) {
       children.push(child);
       return child;
@@ -44,8 +76,16 @@ function createMockElement(tagName, attrs = {}) {
     getBoundingClientRect: () => attrs.rect || { width: 400, height: 60, top: 500, bottom: 560, left: 100, right: 500 },
     focus() {
       this._focused = true;
+      if (this.ownerDocument) this.ownerDocument.activeElement = this;
     },
-    setSelectionRange() {},
+    setSelectionRange(start, end) {
+      this.selectionStart = start;
+      this.selectionEnd = end;
+    },
+    select() {
+      this.selectionStart = 0;
+      this.selectionEnd = String(this.value || '').length;
+    },
     addEventListener(type, fn) {
       const arr = listeners.get(type) || [];
       arr.push(fn);
@@ -64,13 +104,45 @@ function createMockElement(tagName, attrs = {}) {
   return el;
 }
 
-function loadAdapters(hostname, selectorMap = {}, activeElement = null) {
+function loadAdapters(hostname, selectorMap = {}, activeElement = null, options = {}) {
+  let currentRanges = [];
+  const docEvents = [];
+  const selection = {
+    get rangeCount() {
+      return currentRanges.length;
+    },
+    getRangeAt(idx) {
+      return currentRanges[idx];
+    },
+    removeAllRanges() {
+      currentRanges = [];
+    },
+    addRange(r) {
+      currentRanges = [r];
+    },
+  };
+
   const doc = {
     activeElement,
-    createElement: (tag) => createMockElement(tag),
+    createElement: (tag) => {
+      const node = createMockElement(tag);
+      node.ownerDocument = doc;
+      return node;
+    },
     createTextNode: (text) => ({ nodeType: 3, nodeValue: text, textContent: text }),
-    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    createRange: () => ({
+      commonAncestorContainer: null,
+      selectNodeContents(target) {
+        this.commonAncestorContainer = target;
+      },
+      collapse() {},
+    }),
     querySelectorAll: (sel) => selectorMap[sel] || [],
+    dispatchEvent: (ev) => {
+      docEvents.push(ev.type);
+      return true;
+    },
+    execCommand: options.execCommand,
     defaultView: null,
   };
 
@@ -81,13 +153,27 @@ function loadAdapters(hostname, selectorMap = {}, activeElement = null) {
     }
   }
   class MockInputEvent extends MockEvent {}
+  class MockDataTransfer {
+    constructor() {
+      this._data = new Map();
+    }
+    setData(k, v) {
+      this._data.set(k, v);
+    }
+    getData(k) {
+      return this._data.get(k) || '';
+    }
+  }
+  class MockClipboardEvent extends MockEvent {}
 
   const sandbox = {
     location: { hostname },
     document: doc,
-    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    window: { getSelection: () => selection },
     Event: MockEvent,
     InputEvent: MockInputEvent,
+    DataTransfer: MockDataTransfer,
+    ClipboardEvent: MockClipboardEvent,
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
     HTMLTextAreaElement: { prototype: {} },
     HTMLInputElement: { prototype: {} },
@@ -100,7 +186,11 @@ function loadAdapters(hostname, selectorMap = {}, activeElement = null) {
     const code = fs.readFileSync(path.join(ADAPTERS_DIR, file), 'utf8');
     vm.runInContext(code, sandbox, { filename: file });
   }
-  return sandbox.__PromptRefineAdapters;
+  const ns = sandbox.__PromptRefineAdapters;
+  ns.__doc = doc;
+  ns.__selection = selection;
+  ns.__docEvents = docEvents;
+  return ns;
 }
 
 test('matches Gemini, ChatGPT, and Claude hosts cleanly', () => {
@@ -252,4 +342,251 @@ test('Gemini and ChatGPT adapters extract bounded recent turns; generic returns 
 
   const genNs = loadAdapters('example.com');
   assert.equal(genNs.generic.getRecentContext(), '');
+});
+
+test('verifyReplacement strictly rejects appended or duplicated original + refined text', () => {
+  const editor = createMockElement('div', { contenteditable: 'true' });
+  const ns = loadAdapters('gemini.google.com', { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] });
+  const { verifyReplacement } = ns.base;
+
+  const original = 'fix react crash';
+  const refined = 'Objective: Identify the root cause of the React crash and provide a minimal, tested patch.';
+
+  // Original prepended before refined (the classic Gemini append bug)
+  editor.appendChild(createMockElement('p', { text: `${original}${refined}` }));
+  assert.equal(verifyReplacement(editor, refined).ok, false);
+
+  // Refined appended with trailing original
+  editor.textContent = '';
+  editor.appendChild(createMockElement('p', { text: `${refined} ${original}` }));
+  assert.equal(verifyReplacement(editor, refined).ok, false);
+
+  // Duplicated refined prompt
+  editor.textContent = '';
+  editor.appendChild(createMockElement('p', { text: `${refined}\n${refined}` }));
+  assert.equal(verifyReplacement(editor, refined).ok, false);
+
+  // Exact match passes
+  editor.textContent = '';
+  editor.appendChild(createMockElement('p', { text: refined }));
+  assert.equal(verifyReplacement(editor, refined).ok, true);
+});
+
+test('Quill-like editor that appends on first execCommand is explicitly cleared and fully replaced + selected', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'help me debug this' }));
+
+  const execCalls = [];
+  let firstInsert = true;
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd, _ui, value) {
+        execCalls.push({ cmd, value });
+        if (cmd === 'insertText') {
+          if (firstInsert) {
+            // Simulate Quill ignoring stale selection and appending at cursor instead of replacing
+            firstInsert = false;
+            editor.appendChild(createMockElement('p', { text: value }));
+            return true;
+          }
+          // After explicit delete, insertText puts the new text cleanly
+          const p = createMockElement('p', { text: value });
+          editor.appendChild(p);
+          return true;
+        }
+        if (cmd === 'delete') {
+          while (editor.firstChild) editor.removeChild(editor.firstChild);
+          editor.classList.add('ql-blank');
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const refined = 'Objective: Debug the issue.\n\nConstraints: Keep the fix minimal.';
+  const res = adapter.replaceText(editor, refined, { selectAfter: true });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'execCommand');
+  assert.equal(res.atomic, false);
+  assert.equal(res.selected, true);
+  assert.equal(editor.classList.contains('ql-blank'), false);
+  assert.equal(adapter.readText(editor), refined);
+  assert.equal(execCalls.some((c) => c.cmd === 'delete'), true, 'Must explicitly clear before fallback insert');
+  assert.equal(ns.__selection.getRangeAt(0).commonAncestorContainer, editor);
+  assert.equal(ns.__docEvents.includes('selectionchange'), true);
+});
+
+test('replaceText on textarea prefers atomic execCommand (Ctrl+Z compatible) and selects full text', () => {
+  const ta = createMockElement('textarea', { value: 'rough prompt' });
+  let cmdCalled = false;
+  const ns = loadAdapters('perplexity.ai', {}, ta, {
+    execCommand(cmd, _ui, value) {
+      if (cmd === 'insertText') {
+        cmdCalled = true;
+        // Replace active selection range (should be full 0..len)
+        ta.value = ta.value.slice(0, ta.selectionStart) + value + ta.value.slice(ta.selectionEnd);
+        return true;
+      }
+      return false;
+    },
+  });
+  ta.ownerDocument = ns.__doc;
+
+  const refined = 'Objective: Explain binary search clearly.\nOutput: Steps and complexity.';
+  const res = ns.generic.replaceText(ta, refined, { selectAfter: true });
+
+  assert.equal(cmdCalled, true);
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'textarea-execCommand');
+  assert.equal(res.selected, true);
+  assert.equal(ta.value, refined);
+  assert.equal(ta.selectionStart, 0);
+  assert.equal(ta.selectionEnd, refined.length);
+});
+
+test('readElementText preserves exact multiline whitespace, punctuation, and restores verbatim on Undo', () => {
+  const exactOriginal = '  Line 1: keep indent & punctuation! #todo\n\nLine 3: <code> *star*  ';
+  const ta = createMockElement('textarea', { value: exactOriginal });
+  const ns = loadAdapters('perplexity.ai', {}, ta);
+  ta.ownerDocument = ns.__doc;
+
+  assert.equal(ns.generic.readText(ta), exactOriginal);
+
+  const refined = 'Paragraph 1.\n\nParagraph 2 with details.\n\nParagraph 3.';
+  const r1 = ns.generic.replaceText(ta, refined, { selectAfter: true });
+  assert.equal(r1.ok, true);
+  assert.equal(ta.selectionStart, 0);
+  assert.equal(ta.selectionEnd, refined.length);
+
+  // Restore Original
+  const r2 = ns.generic.replaceText(ta, exactOriginal, { selectAfter: true });
+  assert.equal(r2.ok, true);
+  assert.equal(ns.generic.readText(ta), exactOriginal);
+  assert.equal(ta.selectionStart, 0);
+  assert.equal(ta.selectionEnd, exactOriginal.length);
+});
+
+test('replaceElementText updates ql-blank class when clearing vs inserting in plain contenteditable', () => {
+  const editor = createMockElement('div', { contenteditable: 'true' });
+  editor.appendChild(createMockElement('p', { text: 'hello' }));
+  const ns = loadAdapters('example.com', {}, editor);
+  editor.ownerDocument = ns.__doc;
+
+  assert.equal(ns.base.clearContentEditable(editor), true);
+  assert.equal(editor.classList.contains('ql-blank'), true);
+
+  const res = ns.base.replaceElementText(editor, 'New prompt');
+  assert.equal(res.ok, true);
+  assert.equal(editor.classList.contains('ql-blank'), false);
+});
+
+test('framework editors (.ql-editor / .ProseMirror) never wipe raw DOM nodes or return fake-positive dom writes', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'keep me safe' }));
+
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        if (cmd === 'delete') {
+          // Simulate Quill clearing content during Phase 2 while insertText fails
+          while (editor.firstChild) editor.removeChild(editor.firstChild);
+          editor.classList.add('ql-blank');
+          return true;
+        }
+        // insertText fails / does nothing
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  assert.equal(ns.base.isFrameworkEditor(editor), true);
+
+  const res = adapter.replaceText(editor, 'original prompt to restore');
+  assert.equal(res.ok, false, 'Must NOT return fake-positive raw DOM write on Quill');
+
+  // Also test clearContentEditable with no execCommand: must NOT wipe DOM nodes on Quill
+  const editor2 = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor2.appendChild(createMockElement('p', { text: 'do not remove child' }));
+  const ns2 = loadAdapters('gemini.google.com', { 'rich-textarea .ql-editor[contenteditable="true"]': [editor2] }, editor2);
+  editor2.ownerDocument = ns2.__doc;
+  assert.equal(ns2.base.clearContentEditable(editor2), false);
+  assert.equal(editor2.childNodes.length, 1, 'Must preserve Quill DOM child nodes');
+});
+
+test('Phase 1 tries atomic paste before destructive clearContentEditable on framework editors', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'refined draft' }));
+
+  const calls = [];
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        calls.push(cmd);
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  // Minimal ClipboardEvent + DataTransfer polyfill in VM
+  editor.addEventListener('paste', (ev) => {
+    calls.push('paste');
+    const txt = ev.clipboardData.getData('text/plain');
+    editor.textContent = '';
+    editor.appendChild(ns.__doc.createElement('p')).textContent = txt;
+  });
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const res = adapter.replaceText(editor, 'original draft');
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'paste');
+  assert.equal(res.atomic, true);
+  assert.equal(calls.includes('delete'), false, 'Phase 1 must succeed via atomic paste without calling delete');
+  assert.ok(calls.indexOf('insertText') < calls.indexOf('paste'), 'Phase 1 must try insertText then paste');
+});
+
+test('tryNativeUndo invokes execCommand undo and strictly verifies expectedText', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'refined text' }));
+
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        if (cmd === 'undo') {
+          editor.textContent = '';
+          editor.appendChild(ns.__doc.createElement('p')).textContent = 'original text';
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  assert.equal(adapter.tryUndo(editor, 'wrong text').ok, false);
+  // Reset back and test matching expected text
+  editor.textContent = '';
+  editor.appendChild(createMockElement('p', { text: 'refined text' }));
+  const okRes = adapter.tryUndo(editor, 'original text');
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.strategy, 'native-undo');
 });

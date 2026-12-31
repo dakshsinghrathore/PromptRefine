@@ -19,33 +19,55 @@ function getChromeStorage() {
   return null;
 }
 
+function normalizeModels(savedModels = {}) {
+  let migrated = false;
+  const models = {
+    ...DEFAULT_SETTINGS.models,
+    ...savedModels,
+  };
+
+  for (const [providerId, meta] of Object.entries(PROVIDERS)) {
+    const validIds = new Set(meta.models.map((m) => m.id));
+    if (!validIds.has(models[providerId])) {
+      models[providerId] = meta.defaultModel;
+      migrated = true;
+    }
+  }
+  return { models, migrated };
+}
+
 export async function getSettings() {
   const storage = getChromeStorage();
   if (!storage) return structuredClone(DEFAULT_SETTINGS);
 
   const data = await storage.get(STORAGE_KEYS.SETTINGS);
   const saved = data[STORAGE_KEYS.SETTINGS] || {};
-  return {
+  const { models, migrated } = normalizeModels(saved.models || {});
+  const next = {
     ...DEFAULT_SETTINGS,
     ...saved,
     verbosity: normalizeRefinementMode(saved.verbosity, DEFAULT_SETTINGS.verbosity),
-    models: {
-      ...DEFAULT_SETTINGS.models,
-      ...(saved.models || {}),
-    },
+    models,
   };
+
+  // Persist retired-model migrations (e.g., llama-3.1-8b-instant -> openai/gpt-oss-20b)
+  if (migrated && saved.models) {
+    await storage.set({ [STORAGE_KEYS.SETTINGS]: next });
+  }
+  return next;
 }
 
 export async function saveSettings(partialSettings) {
   const storage = getChromeStorage();
   const current = await getSettings();
+  const { models } = normalizeModels({
+    ...current.models,
+    ...(partialSettings.models || {}),
+  });
   const next = {
     ...current,
     ...partialSettings,
-    models: {
-      ...current.models,
-      ...(partialSettings.models || {}),
-    },
+    models,
   };
   next.verbosity = normalizeRefinementMode(next.verbosity, DEFAULT_SETTINGS.verbosity);
 

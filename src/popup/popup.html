@@ -8,104 +8,213 @@
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="app">
-    <header class="header">
+  <div class="shell">
+    <!-- Persistent Top Bar -->
+    <header class="topbar">
       <div class="brand">
-        <img src="../../assets/logo.svg" alt="PromptRefine" class="brand-logo" width="32" height="32" />
-        <div>
+        <img src="../../assets/logo.svg" alt="" class="brand-logo" width="30" height="30" />
+        <div class="brand-text">
           <h1>Prompt<span class="brand-accent">Refine</span></h1>
           <p class="subtitle" id="activeTabStatus">Checking active tab…</p>
         </div>
       </div>
-      <span class="status-pill" id="statusPill">Checking</span>
+      <span class="status-badge" id="statusPill" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusPillText">Checking</span>
+      </span>
     </header>
 
-    <section class="card">
-      <div class="field">
-        <label for="providerSelect">AI Provider</label>
-        <select id="providerSelect"></select>
-        <p class="hint" id="providerTierHint"></p>
-      </div>
+    <!-- Segmented Navigation: Daily Controls vs Provider Setup -->
+    <nav class="segmented-nav" role="tablist" aria-label="PromptRefine views">
+      <button
+        id="tabRefine"
+        type="button"
+        class="seg-tab"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panelRefine"
+      >Refine</button>
+      <button
+        id="tabProviders"
+        type="button"
+        class="seg-tab"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panelProviders"
+      >
+        <span>Providers</span>
+        <span id="providerTabDot" class="tab-dot" aria-hidden="true"></span>
+      </button>
+    </nav>
 
-      <div class="field">
-        <label for="modelSelect">Model</label>
-        <select id="modelSelect"></select>
-      </div>
+    <!-- VIEW 1: Daily Refinement Controls -->
+    <main id="panelRefine" class="panel" role="tabpanel" aria-labelledby="tabRefine">
+      <!-- Active Context & Quick Action -->
+      <section class="card hero-card">
+        <div class="hero-top">
+          <div class="hero-meta">
+            <span class="eyebrow">Active Page</span>
+            <div class="platform-pill-row" id="platformsRow"></div>
+          </div>
+          <button id="refineNowBtn" type="button" class="btn btn-primary btn-sm" title="Refine draft in active tab (Alt+Shift+P)">
+            Refine Draft
+          </button>
+        </div>
+        <div class="shortcut-bar">
+          <span class="shortcut-label">Global shortcut</span>
+          <div class="shortcut-right">
+            <kbd>Alt</kbd><span class="kbd-plus">+</span><kbd>Shift</kbd><span class="kbd-plus">+</span><kbd>P</kbd>
+            <button id="shortcutsBtn" type="button" class="text-link">Edit</button>
+          </div>
+        </div>
+      </section>
 
-      <div class="field">
-        <div class="label-row">
-          <label for="apiKeyInput">API Key <span class="key-state" id="keyState"></span></label>
-          <a id="getKeyLink" href="#" target="_blank" rel="noopener noreferrer" class="link">Get free key ↗</a>
-        </div>
-        <div class="key-row">
-          <input id="apiKeyInput" type="password" placeholder="Paste API key…" autocomplete="off" spellcheck="false" />
-          <button id="saveKeyBtn" type="button" class="btn btn-primary">Save</button>
-          <button id="clearKeyBtn" type="button" class="btn btn-ghost" title="Clear stored key">Clear</button>
-        </div>
-        <div class="test-row">
-          <button id="testConnBtn" type="button" class="btn">Test Connection</button>
-          <span id="testResult" class="hint"></span>
-        </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="grid-2">
+      <!-- Detail Level & Target Style -->
+      <section class="card">
         <div class="field">
-          <label for="targetModeSelect">Target Style</label>
-          <select id="targetModeSelect">
-            <option value="auto">Auto</option>
-            <option value="standard">Standard</option>
-            <option value="reasoning">Reasoning / Spec</option>
-          </select>
+          <div class="label-row">
+            <span class="field-label" id="detailLabel">Detail Level</span>
+            <span class="micro-hint" id="verbosityHint">Matches task complexity</span>
+          </div>
+          <div class="seg-group" id="verbosityGroup" role="radiogroup" aria-labelledby="detailLabel">
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-value="concise">Concise</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="true" data-value="balanced">Balanced</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-value="detailed">Detailed</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-value="blueprint">Blueprint</button>
+          </div>
         </div>
+
+        <div class="divider"></div>
+
+        <div class="field-inline">
+          <div class="field-meta">
+            <label for="targetModeSelect">Target Model Style</label>
+            <span class="micro-hint">Optimizes output formatting</span>
+          </div>
+          <div class="select-wrap select-compact">
+            <select id="targetModeSelect">
+              <option value="auto">Auto</option>
+              <option value="standard">Standard</option>
+              <option value="reasoning">Reasoning / Spec</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Behavior Switches -->
+      <section class="card card-switches" aria-label="Refinement behavior">
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">Clarifying questions</span>
+            <span class="switch-desc">Ask before guessing on vague new chats</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="clarifyToggle" role="switch" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">Recent chat context</span>
+            <span class="switch-desc">Use last 2–4 turns for follow-ups</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="threadContextToggle" role="switch" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">Local secret guard</span>
+            <span class="switch-desc">Mask API keys &amp; tokens before send</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="secretGuardToggle" role="switch" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">Floating Refine button</span>
+            <span class="switch-desc">Show compact trigger beside chat boxes</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="floatingBtnToggle" role="switch" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+      </section>
+
+      <!-- Active Provider Quick Strip -->
+      <button id="providerStripBtn" type="button" class="provider-strip" aria-label="Open provider settings">
+        <div class="strip-left">
+          <span id="stripDot" class="status-dot" aria-hidden="true"></span>
+          <span id="stripProvider" class="strip-name">Groq</span>
+          <span class="strip-sep" aria-hidden="true">·</span>
+          <span id="stripModel" class="strip-model">openai/gpt-oss-20b</span>
+        </div>
+        <span class="strip-action">Configure ›</span>
+      </button>
+    </main>
+
+    <!-- VIEW 2: AI Provider & API Key Setup -->
+    <section id="panelProviders" class="panel" role="tabpanel" aria-labelledby="tabProviders" hidden>
+      <!-- Provider Cards -->
+      <div class="field">
+        <span class="eyebrow">Choose Provider</span>
+        <div class="provider-cards" id="providerCards" role="radiogroup" aria-label="AI provider"></div>
+      </div>
+
+      <!-- Selected Provider Configuration -->
+      <section class="card">
         <div class="field">
-          <label for="verbositySelect">Detail Level</label>
-          <select id="verbositySelect">
-            <option value="concise">Concise</option>
-            <option value="balanced">Balanced</option>
-            <option value="detailed">Detailed</option>
-            <option value="blueprint">Deep Blueprint</option>
-          </select>
+          <label for="modelSelect">Model</label>
+          <div class="select-wrap">
+            <select id="modelSelect"></select>
+          </div>
+          <p class="micro-hint" id="providerTierHint"></p>
         </div>
-      </div>
 
-      <div class="toggles">
-        <label class="toggle">
-          <input type="checkbox" id="clarifyToggle" />
-          <span>Ask clarifying questions when ambiguous</span>
-        </label>
-        <label class="toggle">
-          <input type="checkbox" id="threadContextToggle" />
-          <span>Use recent chat turns for follow-up context</span>
-        </label>
-        <label class="toggle">
-          <input type="checkbox" id="secretGuardToggle" />
-          <span>Scan &amp; mask probable secrets locally</span>
-        </label>
-        <label class="toggle">
-          <input type="checkbox" id="floatingBtnToggle" />
-          <span>Show floating Refine button in chats</span>
-        </label>
+        <div class="divider"></div>
+
+        <div class="field">
+          <div class="label-row">
+            <label for="apiKeyInput">API Key <span class="key-badge" id="keyState"></span></label>
+            <a id="getKeyLink" href="#" target="_blank" rel="noopener noreferrer" class="text-link">Get key ↗</a>
+          </div>
+          <div class="key-row">
+            <div class="input-with-action">
+              <input id="apiKeyInput" type="password" placeholder="Paste API key…" autocomplete="off" spellcheck="false" />
+              <button id="toggleKeyVisBtn" type="button" class="icon-btn" aria-label="Show API key" title="Show/hide key"></button>
+            </div>
+            <button id="saveKeyBtn" type="button" class="btn btn-primary">Save</button>
+          </div>
+
+          <div class="action-bar">
+            <button id="testConnBtn" type="button" class="btn btn-secondary">
+              <span id="testSpinner" class="btn-spinner" hidden aria-hidden="true"></span>
+              <span id="testBtnLabel">Test Connection</span>
+            </button>
+            <button id="clearKeyBtn" type="button" class="btn btn-ghost">Clear key</button>
+          </div>
+
+          <p id="testResult" class="feedback" role="status" aria-live="polite" hidden></p>
+        </div>
+      </section>
+
+      <!-- Provider-Specific Privacy Card -->
+      <div class="info-banner" id="privacyNote">
+        Keys stay in <code>chrome.storage.local</code> (not encrypted at rest against local OS access). No backend, no telemetry, no auto-submit.
       </div>
     </section>
 
-    <section class="card card-compact">
-      <div class="row-between">
-        <div>
-          <span class="meta-label">Shortcut:</span>
-          <kbd>Alt+Shift+P</kbd>
-        </div>
-        <div class="row-actions">
-          <button id="shortcutsBtn" type="button" class="link-btn">Change</button>
-          <button id="optionsBtn" type="button" class="link-btn">Context &amp; Docs</button>
-        </div>
-      </div>
-      <div class="platforms-row" id="platformsRow"></div>
-    </section>
-
-    <footer class="privacy-note" id="privacyNote">
-      Keys are stored locally in <code>chrome.storage.local</code> (not encrypted at rest against local OS access). No backend, no telemetry, no auto-submit.
+    <!-- Persistent Compact Footer -->
+    <footer class="footer">
+      <button id="optionsBtn" type="button" class="footer-link">Personal Context &amp; Docs ↗</button>
+      <span class="footer-meta">Local-only · ₹0</span>
     </footer>
   </div>
 

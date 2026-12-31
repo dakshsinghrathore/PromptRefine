@@ -29,12 +29,18 @@ test('manifest.json is valid MV3 with all referenced files existing', () => {
   assert.ok(fs.existsSync(path.join(ROOT, manifest.action.default_popup)));
   assert.ok(fs.existsSync(path.join(ROOT, manifest.options_ui.page)));
 
-  // Verify icons exist and have PNG header
+  // Verify icons exist and have PNG header (16, 32, 48, 128)
+  for (const requiredSize of ['16', '32', '48', '128']) {
+    assert.ok(manifest.icons[requiredSize], `Missing icon size ${requiredSize} in manifest.icons`);
+  }
   for (const [, relPath] of Object.entries(manifest.icons)) {
     const abs = path.join(ROOT, relPath);
     assert.ok(fs.existsSync(abs), `Missing icon: ${relPath}`);
     const sig = fs.readFileSync(abs).subarray(0, 8);
     assert.deepEqual([...sig], [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
+  for (const svg of ['logo.svg', 'logo-dark.svg', 'logo-light.svg', 'logo-mono-dark.svg', 'logo-mono-light.svg']) {
+    assert.ok(fs.existsSync(path.join(ROOT, 'assets', svg)), `Missing SVG brand asset: ${svg}`);
   }
 
   // Verify content script files exist

@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+    <img alt="PromptRefine — Raw Input to Precision Prompts" src="assets/logo-dark.svg" width="380" />
+  </picture>
+</p>
+
 # PromptRefine — Personal AI Prompt Refiner (Chrome Extension)
 
 A lightweight, **₹0 operational cost**, local-only **Manifest V3** Chrome extension that rewrites rough, unstructured drafts into clear, intent-preserving prompts directly inside **Google Gemini**, **ChatGPT**, and **Claude**—with **Undo**, **Copy**, **Diff**, **clarifying questions**, and **local secret scanning**.
@@ -30,7 +38,9 @@ PromptRefine/
   package.json                    # Only for running `npm test` (zero dependencies)
   README.md
   assets/
-    icon16.png, icon48.png, icon128.png
+    icon16.png, icon32.png, icon48.png, icon128.png
+    logo.svg, logo-dark.svg, logo-light.svg
+    logo-mono-dark.svg, logo-mono-light.svg
   src/
     background/
       service-worker.js           # API calls, context menu, commands, secret gate

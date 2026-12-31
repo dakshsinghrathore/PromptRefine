@@ -1,12 +1,13 @@
 :root {
   color-scheme: dark;
-  --bg: #0c0d11;
-  --surface: #15161d;
-  --border: #272936;
-  --text: #f4f4f5;
-  --muted: #a1a1aa;
+  --bg: #090c14;
+  --surface: #131724;
+  --border: #252c42;
+  --text: #f4f6fb;
+  --muted: #9aa5be;
   --accent: #6366f1;
   --accent-hover: #4f46e5;
+  --cyan: #22d3ee;
   --success: #34d399;
 }
 
@@ -39,16 +40,16 @@ body {
   margin-bottom: 4px;
 }
 
-.brand-mark {
-  width: 36px;
-  height: 36px;
+.brand-logo {
+  width: 42px;
+  height: 42px;
+  display: block;
   border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(135deg, #4f46e5, #7c3aed);
-  color: #fff;
-  font-size: 18px;
-  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.brand-accent {
+  color: #818cf8;
 }
 
 h1 {

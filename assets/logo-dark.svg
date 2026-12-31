@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 88" width="380" height="88" role="img" aria-label="PromptRefine dark-background wordmark">
+  <defs>
+    <linearGradient id="prd-bg" x1="6" y1="6" x2="74" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172140"/>
+      <stop offset="100%" stop-color="#090D1C"/>
+    </linearGradient>
+    <linearGradient id="prd-rim" x1="6" y1="6" x2="74" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="prd-beam" x1="30" y1="68" x2="54" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="52%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="6" y="8" width="72" height="72" rx="17" fill="url(#prd-bg)" stroke="url(#prd-rim)" stroke-width="1.5"/>
+  <rect x="18" y="34" width="14" height="6" rx="3" fill="#64748B" opacity="0.72"/>
+  <rect x="21" y="45" width="8" height="6" rx="3" fill="#475569" opacity="0.58"/>
+  <rect x="18" y="56" width="10" height="6" rx="3" fill="#475569" opacity="0.46"/>
+  <path d="M35 64 L48 24" stroke="url(#prd-beam)" stroke-width="6.2" stroke-linecap="round"/>
+  <rect x="52" y="26" width="15" height="6" rx="3" fill="#F8FAFC"/>
+  <rect x="48" y="40" width="19" height="6" rx="3" fill="#67E8F9"/>
+  <rect x="44" y="54" width="17" height="6" rx="3" fill="#818CF8"/>
+
+  <text x="96" y="47" fill="#F8FAFC" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="33" font-weight="700" letter-spacing="-0.8">Prompt<tspan fill="#818CF8">Refine</tspan></text>
+  <text x="97" y="67" fill="#94A3B8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="500" letter-spacing="0.4">RAW INPUT  →  PRECISION PROMPTS</text>
+</svg>

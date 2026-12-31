@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="PromptRefine logo">
+  <defs>
+    <linearGradient id="pr-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141C38"/>
+      <stop offset="55%" stop-color="#0D1226"/>
+      <stop offset="100%" stop-color="#080B18"/>
+    </linearGradient>
+    <linearGradient id="pr-rim" x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F5B8C" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.4"/>
+    </linearGradient>
+    <radialGradient id="pr-glow" cx="72%" cy="28%" r="58%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#7C3AED" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#080B18" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pr-beam" x1="40" y1="102" x2="88" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="52%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="pr-refined-top" x1="68" y1="38" x2="104" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0E7FF"/>
+    </linearGradient>
+    <linearGradient id="pr-refined-mid" x1="60" y1="62" x2="104" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C7D2FE"/>
+      <stop offset="100%" stop-color="#67E8F9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Midnight rounded squircle container -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#pr-bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#pr-glow)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="url(#pr-rim)" stroke-width="2"/>
+
+  <!-- Left: Raw, unstructured prompt fragments -->
+  <rect x="24" y="48" width="24" height="10" rx="5" fill="#64748B" opacity="0.68"/>
+  <rect x="28" y="66" width="14" height="10" rx="5" fill="#475569" opacity="0.58"/>
+  <rect x="24" y="84" width="16" height="10" rx="5" fill="#475569" opacity="0.46"/>
+
+  <!-- Center: Intelligent distillation prism slash -->
+  <path d="M51 98 L72 30" stroke="url(#pr-beam)" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- Right: Aligned, refined prompt output -->
+  <rect x="78" y="34" width="26" height="10" rx="5" fill="url(#pr-refined-top)"/>
+  <rect x="71" y="58" width="33" height="10" rx="5" fill="url(#pr-refined-mid)"/>
+  <rect x="64" y="82" width="28" height="10" rx="5" fill="#818CF8" opacity="0.88"/>
+</svg>

@@ -85,20 +85,50 @@
     return node;
   }
 
-  function createSparkleIcon() {
+  function createBrandMarkIcon() {
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '13');
-    svg.setAttribute('height', '13');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
     svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    const path = document.createElementNS(svgNS, 'path');
-    path.setAttribute('d', 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z');
-    svg.appendChild(path);
+    svg.setAttribute('aria-hidden', 'true');
+
+    // Left raw prompt fragments
+    const raw1 = document.createElementNS(svgNS, 'rect');
+    raw1.setAttribute('x', '2.2'); raw1.setAttribute('y', '8.2');
+    raw1.setAttribute('width', '5'); raw1.setAttribute('height', '2.2'); raw1.setAttribute('rx', '1.1');
+    raw1.setAttribute('fill', '#94A3B8'); raw1.setAttribute('opacity', '0.78');
+
+    const raw2 = document.createElementNS(svgNS, 'rect');
+    raw2.setAttribute('x', '3.2'); raw2.setAttribute('y', '13.2');
+    raw2.setAttribute('width', '3.6'); raw2.setAttribute('height', '2.2'); raw2.setAttribute('rx', '1.1');
+    raw2.setAttribute('fill', '#94A3B8'); raw2.setAttribute('opacity', '0.58');
+
+    // Distillation prism slash
+    const slash = document.createElementNS(svgNS, 'path');
+    slash.setAttribute('d', 'M8.8 19.2 L13.2 4.8');
+    slash.setAttribute('stroke', '#67E8F9');
+    slash.setAttribute('stroke-width', '2.4');
+    slash.setAttribute('stroke-linecap', 'round');
+
+    // Right refined output bars
+    const ref1 = document.createElementNS(svgNS, 'rect');
+    ref1.setAttribute('x', '14.8'); ref1.setAttribute('y', '5.8');
+    ref1.setAttribute('width', '6.6'); ref1.setAttribute('height', '2.3'); ref1.setAttribute('rx', '1.15');
+    ref1.setAttribute('fill', '#FFFFFF');
+
+    const ref2 = document.createElementNS(svgNS, 'rect');
+    ref2.setAttribute('x', '13.2'); ref2.setAttribute('y', '11');
+    ref2.setAttribute('width', '8.2'); ref2.setAttribute('height', '2.3'); ref2.setAttribute('rx', '1.15');
+    ref2.setAttribute('fill', '#A5B4FC');
+
+    const ref3 = document.createElementNS(svgNS, 'rect');
+    ref3.setAttribute('x', '11.6'); ref3.setAttribute('y', '16.2');
+    ref3.setAttribute('width', '7.2'); ref3.setAttribute('height', '2.3'); ref3.setAttribute('rx', '1.15');
+    ref3.setAttribute('fill', '#818CF8');
+
+    svg.append(raw1, raw2, slash, ref1, ref2, ref3);
     return svg;
   }
 
@@ -141,7 +171,7 @@
   fab.type = 'button';
   fab.title = 'Refine prompt (Alt+Shift+P)';
   const fabIcon = el('span', 'pr-fab-icon');
-  fabIcon.appendChild(createSparkleIcon());
+  fabIcon.appendChild(createBrandMarkIcon());
   const fabLabel = el('span', '', 'Refine');
   fab.append(fabIcon, fabLabel);
   fab.addEventListener('click', (e) => {
@@ -204,7 +234,7 @@
         positionElementAboveEditor(pill, state.adapter?.getAnchorRect(editor));
       }
     } else {
-      fabIcon.appendChild(createSparkleIcon());
+      fabIcon.appendChild(createBrandMarkIcon());
       fabLabel.textContent = 'Refine';
       const first = panelSlot.firstElementChild;
       if (first && first.dataset?.busyPill === '1') {

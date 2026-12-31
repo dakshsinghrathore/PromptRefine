@@ -16,13 +16,13 @@ test('buildSystemPrompt adapts instructions for reasoning mode and clarification
     verbosity: 'quick',
     allowClarification: false,
   });
-  assert.match(reasoning, /optimizing drafts for Claude/);
+  assert.match(reasoning, /draft prompt for Claude/);
   assert.match(reasoning, /omit "think step by step"/i);
   assert.match(reasoning, /Clarify=OFF/);
   assert.match(reasoning, /NEVER answer the user/);
 });
 
-test('blueprint/engineering mode injects task-specific multi-stage playbook while forbidding hallucination', () => {
+test('blueprint/engineering mode respects explicit teaching asks while forbidding hallucination and playbook leakage', () => {
   const dsaPrompt = buildSystemPrompt({
     targetPlatform: 'ChatGPT',
     targetMode: 'auto',
@@ -30,11 +30,13 @@ test('blueprint/engineering mode injects task-specific multi-stage playbook whil
     allowClarification: false,
     taskGroup: 'learning_education',
     taskCategory: 'dsa',
+    effectiveDepth: 'deep',
+    requestsStructuredTeaching: true,
   });
-  assert.match(dsaPrompt, /MODE=ENGINEERING/);
-  assert.match(dsaPrompt, /Foundations from Scratch/);
-  assert.match(dsaPrompt, /Begin with Stage 1 only/);
+  assert.match(dsaPrompt, /DEPTH=DEEP/);
+  assert.match(dsaPrompt, /explicitly requested progressive\/from-scratch teaching/i);
   assert.match(dsaPrompt, /NEVER invent facts, stacks, frameworks, prior knowledge/);
+  assert.match(dsaPrompt, /NEVER add unrequested stage gating/i);
 
   const archPrompt = buildSystemPrompt({
     targetPlatform: 'Gemini',
@@ -43,9 +45,10 @@ test('blueprint/engineering mode injects task-specific multi-stage playbook whil
     allowClarification: false,
     taskGroup: 'software_development',
     taskCategory: 'software_architecture',
+    effectiveDepth: 'deep',
   });
-  assert.match(archPrompt, /Architecture & Data Flow/);
-  assert.match(archPrompt, /Definition of Done/);
+  assert.match(archPrompt, /architecture & data flow/i);
+  assert.match(archPrompt, /verification criteria/i);
 
   const quickPrompt = buildSystemPrompt({
     targetPlatform: 'ChatGPT',
@@ -54,9 +57,103 @@ test('blueprint/engineering mode injects task-specific multi-stage playbook whil
     allowClarification: false,
     taskGroup: 'writing_communication',
     taskCategory: 'email',
+    effectiveDepth: 'light',
   });
-  assert.match(quickPrompt, /MODE=QUICK/);
-  assert.equal(quickPrompt.includes('PLAYBOOK:'), false, 'Quick mode must stay token-lean');
+  assert.match(quickPrompt, /DEPTH=LIGHT/);
+  assert.equal(quickPrompt.includes('TASK GUIDANCE:'), false, 'Light depth must stay token-lean');
+});
+
+test('LeetCode conversational opinion question stays LIGHT even in Engineering mode with Star Graph history', async () => {
+  const leetcodeOpinion =
+    "Do you think when solving LeetCode problems, I should always go for the brute force approach in the very beginning? And then I should go for the optimized approach? Because when I am solving a particular question on LeetCode, I just look at the constraints and try to come up with a very optimized solution where I'm thinking that if I'm using a certain STL then I might benefit. And if I'm using a certain technique, call it two-pointer sliding window or something like that, then I can make the solution much more reliable with its constraints. So I'm never thinking about the brute force approach. Am I doing correct?";
+
+  const contaminatedHistory =
+    'User: # Role: Senior DSA Instructor & Personal Coding Mentor\n## Teaching Methodology\nBegin with Stage 1 only. Do not reveal the solution or jump ahead. Use ASCII diagrams.\n\nAssistant: Stage 1: What are graphs?';
+
+  let capturedSys = '';
+  let capturedUser = '';
+  let capturedBody = null;
+
+  const res = await refinePrompt({
+    draft: leetcodeOpinion,
+    platformName: 'Google Gemini',
+    settings: { ...DEFAULT_SETTINGS, provider: 'groq', verbosity: 'engineering', includeThreadContext: true, allowClarification: true },
+    apiKey: 'gsk_test_key',
+    threadContext: contaminatedHistory,
+    fetchImpl: async (_url, options) => {
+      capturedBody = JSON.parse(options.body);
+      capturedSys = capturedBody.messages[0].content;
+      capturedUser = capturedBody.messages[1].content;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'refine',
+                  category: 'conversational_question',
+                  reason: 'Tightened conversational advice question without altering intent.',
+                  refined_prompt:
+                    'When solving LeetCode problems, should I always start with a brute-force approach before optimizing? Right now, I usually look at the constraints first and jump straight to an optimized approach—thinking about helpful STL containers or patterns like two pointers and sliding window—so I rarely consider brute force. Is this a good habit, or when is starting with brute force actually worth it? Please explain the trade-offs with practical examples.',
+                  clarifying_questions: [],
+                }),
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+
+  assert.equal(res.intentGroup, 'conversational');
+  assert.equal(res.effectiveDepth, 'light');
+  assert.equal(res.isBlueprint, false);
+  assert.equal(res.contextUsed, false, 'Unrelated Star Graph teaching blueprint must be dropped');
+  assert.equal(capturedUser.includes('Star Graph'), false);
+  assert.equal(capturedUser.includes('<conversation_context>'), false);
+  assert.match(capturedSys, /DEPTH=LIGHT/);
+  assert.match(capturedSys, /Clarify=OFF/);
+  assert.equal(capturedBody.reasoning_effort, 'low', 'Conversational questions must not burn medium-effort blueprint tokens');
+  assert.equal(capturedBody.max_completion_tokens, 960);
+  assert.equal(res.qualityScore, 100);
+  assert.deepEqual(res.qualityWarnings, []);
+});
+
+test('rejects meta-instruction / playbook leakage returned by a model', async () => {
+  await assert.rejects(
+    () =>
+      refinePrompt({
+        draft: 'Do you think I should always start with brute force on LeetCode?',
+        platformName: 'Google Gemini',
+        settings: { ...DEFAULT_SETTINGS, provider: 'groq', allowClarification: false },
+        apiKey: 'gsk_test_key',
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    action: 'refine',
+                    category: 'dsa',
+                    reason: 'bad leak',
+                    refined_prompt:
+                      'You are a senior prompt architect. Your task is to answer the user’s question using the progressive teaching blueprint outlined in the playbook, but only provide Stage 1: Foundations from Scratch.',
+                    clarifying_questions: [],
+                  }),
+                },
+              },
+            ],
+          }),
+        }),
+      }),
+    (err) => err.code === ERROR_CODES.INVALID_RESPONSE && /meta_instruction_leak/.test(err.message)
+  );
 });
 
 test('refinePrompt forwards verbosityOverride=blueprint/engineering as medium effort + 3600 tokens', async () => {
@@ -97,7 +194,7 @@ test('refinePrompt forwards verbosityOverride=blueprint/engineering as medium ef
   assert.equal(capturedBody.max_completion_tokens, 3600);
   assert.equal(capturedBody.reasoning_effort, 'medium');
   assert.equal(capturedBody.temperature, 0.2);
-  assert.match(capturedBody.messages[0].content, /MODE=ENGINEERING/);
+  assert.match(capturedBody.messages[0].content, /DEPTH=DEEP/);
   assert.ok(res.usage.inputTokens > 0);
 });
 

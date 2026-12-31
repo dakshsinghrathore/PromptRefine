@@ -22,11 +22,12 @@ flowchart LR
 
 ## Refinement engine
 
-- **Classifier** (`src/core/prompt-classifier.js`): local heuristics covering 21 task categories in 5 groups, plus `general`.
-- **Playbooks:** only the matched one is sent, in Detailed and Engineering modes. Quick sends none.
+- **Classifier** (`src/core/prompt-classifier.js`): local heuristics covering 22 task categories across 6 groups (`conversational`, `software_development`, `learning_education`, `research_analysis`, `writing_communication`, `general_productivity`), plus `general`, repetition/well-formedness checks, and explicit progressive-teaching detection.
+- **Effective depth:** `resolveEffectiveDepth()` balances user mode (`Quick` / `Detailed` / `Engineering`) against prompt complexity (`light` / `moderate` / `deep`) so conversational advice questions and clear drafts stay light even in `Engineering` mode.
+- **Guidance & Silent QC:** only the matched optional guidance entry is sent (omitted in `light` depth). Anti-inflation rules and a silent 7-point internal QC checklist forbid unrequested roles, stage gating, diagrams, glossaries, or playbook references.
 - **Trivial input:** replies such as `ok`, `thanks` or `lgtm` skip the API call.
 - **Target style:** `Auto`, `Standard` or `Reasoning / Spec`. The last omits step-by-step scaffolding and role-play filler.
-- **Thread context:** up to the last 4 visible turns, capped at 2,800 characters. Blocking Clarify is disabled on follow-ups (28 words or fewer, or matching follow-up terms).
+- **Context filter** (`src/core/context-filter.js`): keeps up to the last 4 visible turns (max 2,800 chars) only when the draft is a genuine follow-up or shares strong topic overlap, and strips prior-task stage/role/methodology directives so unrelated earlier prompts cannot contaminate new drafts. Blocking Clarify is disabled on genuine follow-ups and self-contained conversational questions.
 - **Inputs sent:** the draft, optional personal profile (`<user_profile>`), optional recent chat turns (`<conversation_context>`) and any clarification answers (`<user_clarifications>`).
 
 ## Output validator
@@ -34,8 +35,8 @@ flowchart LR
 `src/core/output-validator.js` runs locally, with no extra model call.
 
 - **Strips:** wrapper prefixes, `<think>` blocks and stray outer code fences.
-- **Rejects:** empty output, leaked raw JSON, unclosed code fences (when the original draft has no code fence) and answers to the prompt instead of a rewrite.
-- **Warns (non-fatal):** possible truncation, duplication, missing URLs, missing secret placeholders (recorded as a non-fatal issue), low intent coverage and missing structure.
+- **Rejects:** empty output, leaked raw JSON, leaked meta/playbook instructions, unclosed code fences (when the original draft has no code fence) and answers to the prompt instead of a rewrite.
+- **Warns (non-fatal):** possible truncation, duplication, missing URLs, missing secret placeholders (recorded as a non-fatal issue), low intent coverage, unrequested stage gating, unrequested ASCII diagrams/glossaries, unrequested persona roles on light/conversational prompts, disproportionate inflation, historical directive leakage and missing deep-task structure (only at `deep` depth, and learning stages only when explicitly requested).
 
 The Diff view shows warnings and a 0–100 score.
 

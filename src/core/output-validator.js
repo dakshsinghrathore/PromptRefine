@@ -25,6 +25,27 @@ const ANSWER_LEAK_PATTERNS = [
 
 const DANGLING_END_REGEX = /(?:\b(?:and|or|but|with|to|for|of|in|on|at|from|by|that|which|the|a|an|because|if|then)\s*$|[,:;(\[{]\s*$)/i;
 
+// Meta-instructions or internal prompt scaffolding leaked verbatim into user output
+const META_LEAK_PATTERNS = [
+  /\b(?:you are a senior prompt architect|outlined in the playbook|progressive teaching blueprint|per the system prompt)\b/i,
+  /<\/?(?:user_draft|user_profile|conversation_context|user_clarifications)>/i,
+];
+
+// Unrequested artificial stage gating / withholding answers
+const UNREQUESTED_STAGE_GATING_PATTERNS = [
+  /\b(?:begin with stage \d+ only|stage \d+ only|do not jump ahead|do not proceed to (?:other|later|the next) stages?|do not reveal the (?:complete )?solution)\b/i,
+  /\b(?:teaching methodology\s*[-—:]\s*follow this sequence|strict teaching rules)\b/i,
+];
+
+// Unrequested diagrams / glossaries / exhaustive term definitions
+const UNREQUESTED_FORMAT_PATTERNS = [
+  { key: 'ascii_diagram', out: /\bascii diagram/i, orig: /\b(?:ascii|diagram|visual|draw)\b/i },
+  { key: 'glossary', out: /\b(?:glossary|define every (?:new )?technical term|explain its meaning before using it)\b/i, orig: /\b(?:glossary|define every|definitions?)\b/i },
+];
+
+// Unrequested rigid role-play persona
+const UNREQUESTED_ROLE_PATTERN = /^\s*(?:#+\s*role\s*:|act as (?:a|an)\s+(?:exceptionally\s+)?(?:senior|world[- ]class|experienced|expert|seasoned))/i;
+
 /**
  * Cleans safe cosmetic wrappers without altering prompt meaning.
  */
@@ -134,13 +155,19 @@ export function validateRefinedPrompt({
   originalDraft,
   refinedPrompt,
   mode = 'detailed',
+  effectiveDepth = null,
   taskGroup = 'general_productivity',
   hasThreadContext = false,
+  requestsStructuredTeaching = false,
+  strippedDirectiveLines = 0,
 }) {
   const cleanedPrompt = sanitizeRefinedPrompt(refinedPrompt);
   const issues = [];
   const warnings = [];
   let score = 100;
+  const orig = originalDraft || '';
+  const resolvedDepth =
+    effectiveDepth || (mode === 'quick' ? 'light' : mode === 'engineering' ? 'deep' : 'moderate');
 
   // 1. Empty output (fatal)
   if (!cleanedPrompt) {
@@ -161,6 +188,12 @@ export function validateRefinedPrompt({
     score -= 50;
   }
 
+  // 2b. Internal meta-prompt / playbook leakage (fatal!)
+  if (META_LEAK_PATTERNS.some((re) => re.test(cleanedPrompt)) && !META_LEAK_PATTERNS.some((re) => re.test(orig))) {
+    issues.push('meta_instruction_leak');
+    score -= 45;
+  }
+
   // 3. Unclosed code fence (likely truncated)
   if (hasUnclosedCodeFence(cleanedPrompt)) {
     issues.push('unclosed_code_fence');
@@ -174,7 +207,7 @@ export function validateRefinedPrompt({
   }
 
   // 5. Accidental prompt-answering detection (fatal if raw code answer leaked)
-  const draftHasCodeFence = /```/.test(originalDraft || '');
+  const draftHasCodeFence = /```/.test(orig);
   const answeredPatternHit = ANSWER_LEAK_PATTERNS.some((re) => re.test(cleanedPrompt));
   if (answeredPatternHit && !draftHasCodeFence) {
     issues.push('answered_instead_of_refined');
@@ -189,7 +222,7 @@ export function validateRefinedPrompt({
   }
 
   // 7. Intent preservation anchors (URLs, redacted secrets, core keywords)
-  const anchors = extractIntentAnchors(originalDraft);
+  const anchors = extractIntentAnchors(orig);
   const lowerOut = cleanedPrompt.toLowerCase();
 
   const missingSecrets = anchors.placeholders.filter((p) => !cleanedPrompt.includes(p));
@@ -220,28 +253,63 @@ export function validateRefinedPrompt({
     score -= 22;
   }
 
-  // 8. Mode-aware structural checks (never penalize simple Quick prompts for being short)
+  // 8. Anti-overengineering & anti-contamination checks
+  const origWords = orig.split(/\s+/).filter(Boolean).length;
   const wordCount = cleanedPrompt.split(/\s+/).filter(Boolean).length;
   const headingCount = (cleanedPrompt.match(/^#{1,4}\s+\S+/gm) || []).length;
-  const hasListOrSteps = /(?:^|\n)\s*(?:[-*]|\d+\.)\s+\S+/m.test(cleanedPrompt);
 
-  if (mode === 'detailed' && wordCount >= 45 && !hasListOrSteps && headingCount === 0) {
-    warnings.push('missing_structure_detailed');
-    score -= 10;
+  const draftAskedForStages = /\b(?:stage\s*\d+|step[- ]by[- ]step|from (?:zero|scratch)|don'?t jump ahead|pause (?:between|after))\b/i.test(orig);
+  if (!draftAskedForStages && UNREQUESTED_STAGE_GATING_PATTERNS.some((re) => re.test(cleanedPrompt))) {
+    warnings.push('unrequested_stage_gating');
+    score -= 25;
   }
 
-  if (mode === 'engineering') {
+  for (const fmt of UNREQUESTED_FORMAT_PATTERNS) {
+    if (fmt.out.test(cleanedPrompt) && !fmt.orig.test(orig)) {
+      warnings.push(`unrequested_${fmt.key}`);
+      score -= 15;
+    }
+  }
+
+  if (
+    (resolvedDepth === 'light' || taskGroup === 'conversational') &&
+    UNREQUESTED_ROLE_PATTERN.test(cleanedPrompt) &&
+    !/\b(?:act as|role:|pretend to be|behave like)\b/i.test(orig)
+  ) {
+    warnings.push('unrequested_persona_role');
+    score -= 12;
+  }
+
+  if (
+    (resolvedDepth === 'light' || taskGroup === 'conversational') &&
+    wordCount > Math.max(115, origWords * 2.8) &&
+    headingCount >= 3
+  ) {
+    warnings.push('disproportionate_inflation');
+    score -= 16;
+  }
+
+  if (strippedDirectiveLines > 0 && /\b(?:stage \d+ only|teaching methodology|strict teaching rules)\b/i.test(cleanedPrompt)) {
+    warnings.push('historical_directive_leak');
+    score -= 20;
+  }
+
+  // 9. Depth-proportionate structural checks (NEVER penalize conversational/light prompts for staying prose!)
+  if (resolvedDepth === 'deep' && taskGroup === 'software_development') {
     if (headingCount < 2) {
       warnings.push('missing_sections_engineering');
-      score -= 16;
+      score -= 12;
     }
-    if (taskGroup === 'software_development' && !/\b(test|verif|validat|accept|criteria|deliverable|edge case|error)\b/i.test(cleanedPrompt)) {
+    if (!/\b(test|verif|validat|accept|criteria|deliverable|edge case|error)\b/i.test(cleanedPrompt)) {
       warnings.push('missing_verification_criteria');
-      score -= 12;
+      score -= 10;
     }
-    if (taskGroup === 'learning_education' && !/\b(stage|step|example|dry run|complexit|pitfall|question)\b/i.test(cleanedPrompt)) {
+  }
+
+  if (resolvedDepth === 'deep' && taskGroup === 'learning_education' && requestsStructuredTeaching) {
+    if (!/\b(stage|step|example|dry run|complexit|pitfall|question)\b/i.test(cleanedPrompt)) {
       warnings.push('missing_learning_stages');
-      score -= 12;
+      score -= 10;
     }
   }
 
@@ -249,6 +317,7 @@ export function validateRefinedPrompt({
   const fatal =
     issues.includes('empty_output') ||
     issues.includes('raw_json_leak') ||
+    issues.includes('meta_instruction_leak') ||
     issues.includes('answered_instead_of_refined') ||
     (issues.includes('unclosed_code_fence') && !draftHasCodeFence);
 

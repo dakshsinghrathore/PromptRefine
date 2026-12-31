@@ -166,7 +166,7 @@ const CATEGORY_RULES = [
     ],
   },
 
-  // General Productivity
+  // Planning and Decision-Making / General Productivity
   {
     category: 'planning',
     group: 'general_productivity',
@@ -190,8 +190,51 @@ const CATEGORY_RULES = [
   },
 ];
 
+// Explicit cues that the user is asking for advice, an opinion, or a sanity check
+// (should stay natural & conversational even if technical topics like LeetCode or STL appear)
+const OPINION_ADVICE_PATTERNS = [
+  /\b(?:do you think|what do you think|am i doing (?:it |this )?(?:right|correct(?:ly)?)|is (?:it|that|this) (?:the )?(?:right|correct|good|bad) (?:approach|way|habit|idea)|should i always|is it okay (?:if|to)|honest opinion|your take|your thoughts|good practice|worth it|makes? sense)\b/i,
+];
+
+// Explicit deliverable/build cues that mean the draft is NOT merely a conversational opinion check
+const EXPLICIT_TASK_PATTERNS = [
+  /\b(?:write (?:a |me )?(?:code|script|function|class|component|readme|email|post|plan|docs)|implement|build|create (?:a |an )?|debug|fix (?:this|my)|refactor|review (?:my|this) code|audit|design (?:a |the )?(?:system|schema|architecture|api)|step[- ]by[- ]step tutorial|teach me .* from (?:zero|scratch)|compare .* vs\.?|research|investigate)\b/i,
+];
+
+// Explicit request for progressive / from-scratch / interactive staged teaching
+const EXPLICIT_TEACHING_PATTERNS = [
+  /\b(?:teach me\b.*\b(?:from (?:zero|scratch)|step[- ]by[- ]step|beginner|basics)|from (?:zero|scratch)\b.*\b(?:teach|learn|guide)|stage[- ]by[- ]stage|interactive(?:ly)? (?:lesson|teach|tutor)|don'?t (?:jump ahead|reveal the solution)|pause (?:after|between) (?:each )?(?:stage|step))\b/i,
+];
+
+// Deep/complex task cues that genuinely justify multi-section specs in Engineering mode
+const DEEP_SCOPE_PATTERNS = [
+  /\b(?:architect(?:ure)?|system design|microservices?|schema|database design|ci\/?cd|pipeline|security audit|vulnerability|threat model|memory leak|load tests?|multi-provider|full (?:plan|spec|audit|review)|production|scalable|end[- ]to[- ]end|implementation plan|acceptance criteria|benchmark|market demand|competitor pricing|feasibility|roadmap|launch checklist|risk plan|conflict resolution)\b/i,
+];
+
+// Detects casual repetition / rambling worth tightening without inflating
+function detectRepetition(raw) {
+  const sentences = raw
+    .toLowerCase()
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.replace(/[^a-z0-9\s]/g, '').trim())
+    .filter((s) => s.length >= 20);
+  if (sentences.length < 3) return false;
+
+  const contentWords = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4);
+  if (contentWords.length < 24) return false;
+
+  const uniqueRatio = new Set(contentWords).size / contentWords.length;
+  return uniqueRatio < 0.62;
+}
+
 /**
- * Classifies a raw prompt draft into a soft task hint.
+ * Classifies a raw prompt draft into a soft intent/category prior and computes
+ * a proportionate refinement depth (`light` | `moderate` | `deep`).
+ *
  * @param {string} draft
  * @returns {{
  *   category: string,
@@ -200,7 +243,13 @@ const CATEGORY_RULES = [
  *   wordCount: number,
  *   charCount: number,
  *   hasCode: boolean,
- *   looksAmbiguous: boolean
+ *   looksAmbiguous: boolean,
+ *   isConversational: boolean,
+ *   requestsStructuredTeaching: boolean,
+ *   requestsDeepStructure: boolean,
+ *   isWellFormed: boolean,
+ *   hasRepetition: boolean,
+ *   recommendedDepth: 'light' | 'moderate' | 'deep'
  * }}
  */
 export function classifyPrompt(draft) {
@@ -220,6 +269,12 @@ export function classifyPrompt(draft) {
     /[{};]\s*\n/.test(raw) ||
     /\b(function|const|let|var|def |class |import |SELECT |FROM |async |await )\b/.test(raw);
 
+  const hasOpinionCue = OPINION_ADVICE_PATTERNS.some((re) => re.test(raw));
+  const hasExplicitTask = EXPLICIT_TASK_PATTERNS.some((re) => re.test(raw));
+  const requestsStructuredTeaching = EXPLICIT_TEACHING_PATTERNS.some((re) => re.test(raw));
+  const requestsDeepStructure = DEEP_SCOPE_PATTERNS.some((re) => re.test(raw));
+  const hasRepetition = detectRepetition(raw);
+
   let best = { category: 'general', group: 'general_productivity', score: 0 };
 
   for (const rule of CATEGORY_RULES) {
@@ -235,12 +290,68 @@ export function classifyPrompt(draft) {
     }
   }
 
+  // Conversational opinion / advice / sanity-check detection:
+  // Keeps questions like "Do you think when solving LeetCode problems I should always..."
+  // natural & conversational instead of classifying them into a rigid teaching workflow.
+  const isSimpleOpinionCheck =
+    !isTrivial &&
+    !hasCode &&
+    !requestsStructuredTeaching &&
+    !hasExplicitTask &&
+    hasOpinionCue;
+
+  const isSimpleStandaloneQuestion =
+    !isTrivial &&
+    !hasCode &&
+    !requestsStructuredTeaching &&
+    !hasExplicitTask &&
+    !requestsDeepStructure &&
+    best.group !== 'research_analysis' &&
+    best.group !== 'writing_communication' &&
+    best.category !== 'planning' &&
+    best.category !== 'brainstorming' &&
+    best.category !== 'problem_solving' &&
+    best.category !== 'interview_prep' &&
+    best.category !== 'tutorial' &&
+    best.category !== 'debugging' &&
+    /\?/.test(raw) &&
+    wordCount <= 45 &&
+    /^(?:do|does|did|is|are|was|were|can|could|should|would|will|what|why|how|when|where|which)\b/i.test(raw);
+
+  // Preserve product_comparison & problem_solving ("help me decide") from being swallowed
+  const isConversational =
+    isSimpleOpinionCheck ||
+    (isSimpleStandaloneQuestion && best.category === 'general');
+
+  if (isSimpleOpinionCheck && best.category !== 'product_comparison' && best.category !== 'problem_solving') {
+    best = { category: 'conversational_question', group: 'conversational', score: best.score + 1 };
+  } else if (isConversational) {
+    best = { category: 'conversational_question', group: 'conversational', score: 1 };
+  }
+
+  // Detect already clean, well-structured prompts that need minimal editing
+  const hasExplicitStructure = /(?:^|\n)\s*(?:#{1,3}\s+\S+|[-*]\s+\S+|\d+\.\s+\S+)/m.test(raw);
+  const sentenceCount = raw.split(/[.!?]+/).filter((s) => s.trim().length > 8).length;
+  const isWellFormed =
+    !isTrivial &&
+    !hasRepetition &&
+    ((hasExplicitStructure && wordCount >= 18) ||
+      (sentenceCount >= 2 && wordCount >= 18 && wordCount <= 120 && !/\b(pls|plz|idk|im |dont |cant |super messy|fix it)\b/i.test(raw)));
+
   // Flag very vague short requests that lack context/constraints
   const looksAmbiguous =
     !isTrivial &&
+    !isConversational &&
     wordCount <= 12 &&
     !hasCode &&
     /\b(help|fix|improve|make|build|create|explain|better|this|it|something|stuff|project|app|idea)\b/i.test(raw);
+
+  let recommendedDepth = 'moderate';
+  if (isConversational || (isWellFormed && !requestsDeepStructure && !requestsStructuredTeaching)) {
+    recommendedDepth = 'light';
+  } else if (requestsDeepStructure || requestsStructuredTeaching || (wordCount >= 35 && hasExplicitTask)) {
+    recommendedDepth = 'deep';
+  }
 
   return {
     category: best.category,
@@ -250,5 +361,38 @@ export function classifyPrompt(draft) {
     charCount,
     hasCode,
     looksAmbiguous,
+    isConversational,
+    requestsStructuredTeaching,
+    requestsDeepStructure,
+    isWellFormed,
+    hasRepetition,
+    recommendedDepth,
   };
+}
+
+/**
+ * Resolves the effective refinement depth ('light' | 'moderate' | 'deep')
+ * by balancing the user's selected mode against the prompt's actual nature & complexity.
+ */
+export function resolveEffectiveDepth(mode, hint) {
+  const normalized = typeof mode === 'string' ? mode.toLowerCase() : 'detailed';
+  if (normalized === 'quick' || normalized === 'concise') {
+    return 'light';
+  }
+  if (!hint) {
+    return normalized === 'engineering' || normalized === 'blueprint' ? 'deep' : 'moderate';
+  }
+  if (hint.isConversational && !hint.requestsDeepStructure && !hint.requestsStructuredTeaching) {
+    return 'light';
+  }
+  if (hint.isWellFormed && !hint.requestsDeepStructure && !hint.requestsStructuredTeaching && normalized !== 'engineering' && normalized !== 'blueprint') {
+    return 'light';
+  }
+  if (normalized === 'engineering' || normalized === 'blueprint') {
+    if (hint.requestsDeepStructure || hint.requestsStructuredTeaching || hint.group === 'software_development' || hint.group === 'research_analysis') {
+      return 'deep';
+    }
+    return hint.wordCount >= 22 ? 'deep' : 'moderate';
+  }
+  return 'moderate';
 }

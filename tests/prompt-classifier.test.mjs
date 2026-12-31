@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPrompt } from '../src/core/prompt-classifier.js';
+import { classifyPrompt, resolveEffectiveDepth } from '../src/core/prompt-classifier.js';
 
 test('marks trivial conversational inputs as isTrivial', () => {
   for (const text of ['', '  ', 'ok', 'yes!', 'thanks', 'continue', 'hi', 'lgtm']) {
@@ -40,4 +40,33 @@ test('detects code snippets and ambiguous short drafts', () => {
 
   const vagueRes = classifyPrompt('help me fix this app');
   assert.equal(vagueRes.looksAmbiguous, true);
+});
+
+test('distinguishes conversational opinion questions from explicit teaching or engineering tasks', () => {
+  const leetcodeOpinion =
+    "Do you think when solving LeetCode problems, I should always go for the brute force approach in the very beginning? And then I should go for the optimized approach? Because I look at constraints and use STL or two-pointer sliding window. Am I doing correct?";
+  const opHint = classifyPrompt(leetcodeOpinion);
+  assert.equal(opHint.group, 'conversational');
+  assert.equal(opHint.category, 'conversational_question');
+  assert.equal(opHint.isConversational, true);
+  assert.equal(opHint.requestsStructuredTeaching, false);
+  assert.equal(resolveEffectiveDepth('detailed', opHint), 'light');
+  assert.equal(resolveEffectiveDepth('engineering', opHint), 'light');
+
+  const explicitTeach = classifyPrompt(
+    'teach me graphs from zero using https://leetcode.com/problems/find-center-of-star-graph/description/ im beginner in cpp'
+  );
+  assert.equal(explicitTeach.group, 'learning_education');
+  assert.equal(explicitTeach.requestsStructuredTeaching, true);
+  assert.equal(resolveEffectiveDepth('engineering', explicitTeach), 'deep');
+
+  const honestOpinion = classifyPrompt('Give me your honest opinion: is learning Rust worth it for a web developer?');
+  assert.equal(honestOpinion.isConversational, true);
+  assert.equal(resolveEffectiveDepth('detailed', honestOpinion), 'light');
+
+  const wellFormed = classifyPrompt(
+    'Summarize the key differences between HTTP/2 and HTTP/3 for backend engineers. Keep the explanation concise and highlight real-world migration trade-offs.'
+  );
+  assert.equal(wellFormed.isWellFormed, true);
+  assert.equal(resolveEffectiveDepth('detailed', wellFormed), 'light');
 });

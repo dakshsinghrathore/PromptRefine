@@ -11,7 +11,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyPrompt } from '../src/core/prompt-classifier.js';
+import { classifyPrompt, resolveEffectiveDepth } from '../src/core/prompt-classifier.js';
+import { filterConversationContext } from '../src/core/context-filter.js';
 import { estimateTokens } from '../src/core/mode-config.js';
 import { validateRefinedPrompt } from '../src/core/output-validator.js';
 import { buildSystemPrompt, refinePrompt } from '../src/core/refinement-engine.js';
@@ -67,6 +68,7 @@ function runOffline() {
     if (hint.category === item.category) categoryMatches += 1;
 
     for (const mode of ['quick', 'detailed', 'engineering']) {
+      const effectiveDepth = resolveEffectiveDepth(mode, hint);
       const sys = buildSystemPrompt({
         targetPlatform: 'ChatGPT',
         targetMode: 'auto',
@@ -74,6 +76,10 @@ function runOffline() {
         allowClarification: true,
         taskGroup: hint.group,
         taskCategory: hint.category,
+        effectiveDepth,
+        requestsStructuredTeaching: hint.requestsStructuredTeaching,
+        isWellFormed: hint.isWellFormed,
+        hasRepetition: hint.hasRepetition,
       });
       sysTokenTotals[mode] += estimateTokens(sys);
     }
@@ -105,6 +111,10 @@ function runOffline() {
     { name: 'unclosed_code_fence', orig: 'fix react bug', out: 'Debug this:\n```js\nconst x = 1;', expectValid: false },
     { name: 'answered_instead_of_refined', orig: 'give code in cpp', out: 'Here is the C++ code:\n```cpp\nint main(){}\n```', expectValid: false },
     { name: 'raw_json_leak', orig: 'help plan', out: '{"action":"refine","refined_prompt":"x"}', expectValid: false },
+    { name: 'meta_instruction_leak', orig: 'should i start with brute force on leetcode?', out: 'You are a senior prompt architect. Use the progressive teaching blueprint outlined in the playbook.', expectValid: false, expectIssue: 'meta_instruction_leak' },
+    { name: 'unrequested_stage_gating', orig: 'should i start with brute force on leetcode?', out: 'Explain LeetCode strategy. Begin with Stage 1 only. Do not jump ahead.', expectValid: true, expectWarn: 'unrequested_stage_gating' },
+    { name: 'unrequested_ascii_diagram', orig: 'should i start with brute force on leetcode?', out: 'Include small ASCII diagrams to explain brute force vs optimized.', expectValid: true, expectWarn: 'unrequested_ascii_diagram' },
+    { name: 'unrequested_persona_role', orig: 'honest opinion on learning rust?', out: '# Role: Senior Rust Architect\nGive your honest opinion on learning Rust.', expectValid: true, expectWarn: 'unrequested_persona_role', effectiveDepth: 'light', taskGroup: 'conversational' },
     { name: 'missing_redacted_secret', orig: 'fix key [REDACTED_SECRET_1]', out: 'Debug the API key failure with logs.', expectValid: true, expectIssue: 'missing_redacted_placeholder' },
     { name: 'duplicate_heading', orig: 'design api', out: '## Goal\nDesign API.\n## Goal\nDesign API again.', expectValid: true, expectWarn: 'duplicate_heading' },
     { name: 'missing_url', orig: 'explain https://leetcode.com/problems/two-sum/', out: 'Explain the Two Sum problem with examples.', expectValid: true, expectWarn: 'missing_url' },
@@ -113,7 +123,13 @@ function runOffline() {
 
   let defectPassed = 0;
   for (const tc of defectCases) {
-    const res = validateRefinedPrompt({ originalDraft: tc.orig, refinedPrompt: tc.out, mode: 'detailed' });
+    const res = validateRefinedPrompt({
+      originalDraft: tc.orig,
+      refinedPrompt: tc.out,
+      mode: 'detailed',
+      effectiveDepth: tc.effectiveDepth || 'moderate',
+      taskGroup: tc.taskGroup || 'general_productivity',
+    });
     const ok =
       res.valid === tc.expectValid &&
       (!tc.expectIssue || res.issues.includes(tc.expectIssue)) &&
@@ -122,8 +138,32 @@ function runOffline() {
     if (ok) defectPassed += 1;
     console.log(`   - ${tc.name.padEnd(28)}: ${ok ? 'PASS' : 'FAIL'} (valid=${res.valid}, score=${res.score})`);
   }
-  console.log(`   Summary: ${defectPassed}/${defectCases.length} defect checks passed.\n`);
-  console.log('Note: Live LLM output scores require running with --mode live and your own API key (no scores fabricated).');
+  console.log(`   Summary: ${defectPassed}/${defectCases.length} defect checks passed.`);
+
+  console.log('\n4) Anti-Inflation & Context-Contamination Scenario Matrix (10 representative prompts)');
+  const starGraphHistory =
+    'User: # Role: Senior DSA Instructor\n## Teaching Methodology\nBegin with Stage 1 only. Do not reveal the solution. Use ASCII diagrams.\nLeetCode Problem: Find Center of Star Graph (https://leetcode.com/problems/find-center-of-star-graph/description/)\n\nAssistant: Stage 1: What are graphs?';
+  const scenarios = [
+    { label: '1. Conversational LeetCode', mode: 'engineering', draft: dataset.find((d) => d.id === 'cv-01').draft, rawContext: starGraphHistory },
+    { label: '2. Beginner concept explain', mode: 'detailed', draft: dataset.find((d) => d.id === 'cv-03').draft, rawContext: '' },
+    { label: '3. Complex software impl', mode: 'engineering', draft: dataset.find((d) => d.id === 'cx-04').draft, rawContext: '' },
+    { label: '4. README docs request', mode: 'detailed', draft: dataset.find((d) => d.id === 'wr-02').draft, rawContext: '' },
+    { label: '5. Honest opinion request', mode: 'engineering', draft: dataset.find((d) => d.id === 'cv-02').draft, rawContext: '' },
+    { label: '6. Research & comparison', mode: 'detailed', draft: dataset.find((d) => d.id === 'rs-01').draft, rawContext: '' },
+    { label: '7. Repetitive casual draft', mode: 'detailed', draft: 'I want to fix my bug in React and my bug in React keeps crashing and the bug in React happens when I click save and save keeps crashing the React app again.', rawContext: '' },
+    { label: '8. Relevant thread follow-up', mode: 'detailed', draft: 'ok can you give me the code in cpp so that i can paste it right away in my leetcode', rawContext: starGraphHistory },
+    { label: '9. Irrelevant thread context', mode: 'detailed', draft: 'Write a polite email to my manager asking for Friday off.', rawContext: 'User: Give me 5 vegetarian dinner recipes.\n\nAssistant: Here are 5 recipes.' },
+    { label: '10. Already well-written', mode: 'detailed', draft: dataset.find((d) => d.id === 'cv-04').draft, rawContext: '' },
+  ];
+  for (const s of scenarios) {
+    const h = classifyPrompt(s.draft);
+    const depth = resolveEffectiveDepth(s.mode, h);
+    const ctx = filterConversationContext({ draft: s.draft, rawContext: s.rawContext, hint: h });
+    console.log(
+      `   - ${s.label.padEnd(28)}: group=${h.group.padEnd(22)} mode=${s.mode.padEnd(11)} -> depth=${depth.padEnd(8)} ctx=${ctx.usedContext ? `kept(stripped=${ctx.strippedDirectiveLines})` : `dropped(${ctx.droppedTurns})`}`
+    );
+  }
+  console.log('\nNote: Live LLM output scores require running with --mode live and your own API key (no scores fabricated).\n');
 }
 
 async function runLive(args) {

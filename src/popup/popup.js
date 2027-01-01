@@ -1,6 +1,6 @@
 import { MESSAGE_TYPES, PROVIDERS, SUPPORTED_PLATFORMS } from '../core/constants.js';
 import { REFINEMENT_MODES, normalizeRefinementMode } from '../core/mode-config.js';
-import { getAllApiKeyStatus, getSettings, saveSettings, setApiKey } from '../core/storage.js';
+import { getAllApiKeyStatus, getSettings, isSessionStorageAvailable, saveSettings, setApiKey, setSessionOnlyKeys } from '../core/storage.js';
 
 const VERBOSITY_HINTS = {
   quick: REFINEMENT_MODES.quick.hint,
@@ -56,6 +56,7 @@ const els = {
   testSpinner: document.getElementById('testSpinner'),
   testBtnLabel: document.getElementById('testBtnLabel'),
   testResult: document.getElementById('testResult'),
+  sessionKeysToggle: document.getElementById('sessionKeysToggle'),
   optionsBtn: document.getElementById('optionsBtn'),
   privacyNote: document.getElementById('privacyNote'),
 };
@@ -211,10 +212,17 @@ function renderProviderState() {
 
   // Provider-specific honest privacy note (safe text + inline code)
   els.privacyNote.textContent = '';
-  const mainText = document.createTextNode(`${meta.privacyNote} Stored locally in `);
+  const usingSession = Boolean(settings.sessionOnlyKeys && isSessionStorageAvailable());
+  const mainText = document.createTextNode(
+    usingSession ? `${meta.privacyNote} Keys live in ` : `${meta.privacyNote} Stored locally in `
+  );
   const code = document.createElement('code');
-  code.textContent = 'chrome.storage.local';
-  const tail = document.createTextNode(' (not encrypted at rest against local OS access). No backend or tracking.');
+  code.textContent = usingSession ? 'chrome.storage.session' : 'chrome.storage.local';
+  const tail = document.createTextNode(
+    usingSession
+      ? ' (RAM-only, cleared when the browser closes). No backend or tracking.'
+      : ' (not encrypted at rest against local OS access). No backend or tracking.'
+  );
   els.privacyNote.append(mainText, code, tail);
 }
 
@@ -285,6 +293,9 @@ async function init() {
   els.threadContextToggle.checked = settings.includeThreadContext !== false;
   els.secretGuardToggle.checked = Boolean(settings.detectSecrets);
   els.floatingBtnToggle.checked = Boolean(settings.showFloatingButton);
+  const sessionAvailable = isSessionStorageAvailable();
+  els.sessionKeysToggle.checked = Boolean(settings.sessionOnlyKeys && sessionAvailable);
+  els.sessionKeysToggle.disabled = !sessionAvailable;
 
   // First-time guidance: land on Providers if active provider has no key yet
   const hasActiveKey = Boolean(keyStatus[settings.provider]?.configured);
@@ -369,6 +380,24 @@ els.secretGuardToggle.addEventListener('change', async () => {
 });
 els.floatingBtnToggle.addEventListener('change', async () => {
   settings = await saveSettings({ showFloatingButton: els.floatingBtnToggle.checked });
+});
+els.sessionKeysToggle.addEventListener('change', async () => {
+  const enable = els.sessionKeysToggle.checked;
+  try {
+    const res = await setSessionOnlyKeys(enable);
+    settings = res.settings;
+    keyStatus = await getAllApiKeyStatus();
+    renderProviderState();
+    setTestResult(
+      enable
+        ? `Session-only enabled · ${res.migratedCount} key(s) moved to memory.`
+        : `Persistent storage restored · ${res.migratedCount} key(s) saved locally.`,
+      'ok'
+    );
+  } catch (err) {
+    els.sessionKeysToggle.checked = Boolean(settings.sessionOnlyKeys);
+    setTestResult(err?.message || 'Could not switch key storage mode.', 'err');
+  }
 });
 
 els.modelSelect.addEventListener('change', async () => {

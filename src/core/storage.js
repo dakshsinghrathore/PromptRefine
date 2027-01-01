@@ -1,7 +1,8 @@
 /**
- * Local storage helpers wrapping chrome.storage.local.
+ * Local storage helpers wrapping chrome.storage.local and optional chrome.storage.session.
  * Security note: chrome.storage.local is isolated from webpage scripts, NOT encrypted at rest
- * against local OS users or malicious extensions. Keys are stored locally only and never synced.
+ * against local OS users or malicious extensions. Enabling `sessionOnlyKeys` moves API keys
+ * into chrome.storage.session (RAM-only, wiped when the browser closes). Keys are never synced.
  */
 
 import { DEFAULT_SETTINGS, PROVIDERS } from './constants.js';
@@ -17,6 +18,41 @@ function getChromeStorage() {
     return chrome.storage.local;
   }
   return null;
+}
+
+function getSessionStorage() {
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session) {
+    return chrome.storage.session;
+  }
+  return null;
+}
+
+async function readKeyMap(storage) {
+  if (!storage) return {};
+  const data = await storage.get(STORAGE_KEYS.API_KEYS);
+  return { ...(data?.[STORAGE_KEYS.API_KEYS] || {}) };
+}
+
+async function clearKeyMap(storage) {
+  if (!storage) return;
+  if (typeof storage.remove === 'function') {
+    await storage.remove(STORAGE_KEYS.API_KEYS);
+  } else {
+    await storage.set({ [STORAGE_KEYS.API_KEYS]: {} });
+  }
+}
+
+async function resolveKeyStorage() {
+  const settings = await getSettings();
+  const session = getSessionStorage();
+  if (settings.sessionOnlyKeys && session) {
+    return { area: 'session', storage: session, settings };
+  }
+  return { area: 'local', storage: getChromeStorage(), settings };
+}
+
+export function isSessionStorageAvailable() {
+  return Boolean(getSessionStorage());
 }
 
 function normalizeModels(savedModels = {}) {
@@ -86,19 +122,17 @@ export async function saveSettings(partialSettings) {
  * Never send the return value to a content script or webpage.
  */
 export async function getApiKey(providerId) {
-  const storage = getChromeStorage();
+  const { storage } = await resolveKeyStorage();
   if (!storage) return '';
-  const data = await storage.get(STORAGE_KEYS.API_KEYS);
-  const map = data[STORAGE_KEYS.API_KEYS] || {};
+  const map = await readKeyMap(storage);
   const val = map[providerId];
   return typeof val === 'string' ? val.trim() : '';
 }
 
 export async function getAllApiKeyStatus() {
-  const storage = getChromeStorage();
+  const { storage } = await resolveKeyStorage();
   const result = {};
-  const data = storage ? await storage.get(STORAGE_KEYS.API_KEYS) : {};
-  const map = data[STORAGE_KEYS.API_KEYS] || {};
+  const map = await readKeyMap(storage);
 
   for (const id of Object.keys(PROVIDERS)) {
     const raw = typeof map[id] === 'string' ? map[id].trim() : '';
@@ -114,11 +148,10 @@ export async function setApiKey(providerId, key) {
   if (!PROVIDERS[providerId]) {
     throw new Error(`Unknown provider: ${providerId}`);
   }
-  const storage = getChromeStorage();
+  const { area, storage } = await resolveKeyStorage();
   if (!storage) return;
 
-  const data = await storage.get(STORAGE_KEYS.API_KEYS);
-  const map = { ...(data[STORAGE_KEYS.API_KEYS] || {}) };
+  const map = await readKeyMap(storage);
   const trimmed = typeof key === 'string' ? key.trim() : '';
 
   if (trimmed) {
@@ -127,6 +160,61 @@ export async function setApiKey(providerId, key) {
     delete map[providerId];
   }
   await storage.set({ [STORAGE_KEYS.API_KEYS]: map });
+
+  // When session-only mode is active, ensure no stale copy lingers in chrome.storage.local
+  if (area === 'session') {
+    const local = getChromeStorage();
+    if (local) {
+      const localMap = await readKeyMap(local);
+      if (providerId in localMap) {
+        delete localMap[providerId];
+        if (Object.keys(localMap).length === 0) await clearKeyMap(local);
+        else await local.set({ [STORAGE_KEYS.API_KEYS]: localMap });
+      }
+    }
+  }
+}
+
+/**
+ * Switches API key storage between chrome.storage.local (persistent) and
+ * chrome.storage.session (RAM-only, cleared when browser closes), migrating
+ * existing keys and wiping them from the previous storage area.
+ */
+export async function setSessionOnlyKeys(enabled) {
+  const wantSession = Boolean(enabled);
+  const local = getChromeStorage();
+  const session = getSessionStorage();
+
+  if (wantSession && !session) {
+    throw new Error('Session-only storage is unavailable in this browser.');
+  }
+
+  const from = wantSession ? local : session;
+  const to = wantSession ? session : local;
+  const fromMap = await readKeyMap(from);
+  const toMap = await readKeyMap(to);
+
+  let migratedCount = 0;
+  for (const [providerId, val] of Object.entries(fromMap)) {
+    if (typeof val === 'string' && val.trim()) {
+      toMap[providerId] = val.trim();
+      migratedCount += 1;
+    }
+  }
+
+  if (to && Object.keys(toMap).length > 0) {
+    await to.set({ [STORAGE_KEYS.API_KEYS]: toMap });
+  }
+  if (from) {
+    await clearKeyMap(from);
+  }
+
+  const settings = await saveSettings({ sessionOnlyKeys: wantSession });
+  return {
+    settings,
+    migratedCount,
+    area: wantSession ? 'session' : 'local',
+  };
 }
 
 export function maskKey(raw) {
@@ -148,6 +236,7 @@ export async function getPublicSettings() {
     includeThreadContext: settings.includeThreadContext !== false,
     detectSecrets: settings.detectSecrets,
     showFloatingButton: settings.showFloatingButton,
+    sessionOnlyKeys: Boolean(settings.sessionOnlyKeys),
     hasActiveKey: Boolean(keyStatus[settings.provider]?.configured),
   };
 }

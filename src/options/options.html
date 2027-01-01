@@ -60,8 +60,8 @@
       <h2>Privacy &amp; Security Limitations</h2>
       <ul class="list">
         <li><strong>No backend, database, or tracking:</strong> Prompts go directly from the extension service worker to the provider you chose. Zero analytics, telemetry, or remote JS execution.</li>
-        <li><strong>Local storage caveat:</strong> API keys live in <code>chrome.storage.local</code>, which isolates them from webpages and content scripts, but is <em>not</em> encrypted at rest against local OS users or malicious browser extensions.</li>
-        <li><strong>Third-party processing:</strong> Refined drafts leave your machine to the selected LLM API. Keep the local secret scanner enabled and never paste production passwords or private keys.</li>
+        <li><strong>Local storage caveat:</strong> By default, API keys live in <code>chrome.storage.local</code>, which isolates them from webpages and content scripts, but is <em>not</em> encrypted at rest against local OS users or malicious browser extensions. Enable <strong>Session-only API keys</strong> in the popup's Providers tab to keep keys in RAM-only <code>chrome.storage.session</code> (cleared when the browser closes).</li>
+        <li><strong>Third-party processing:</strong> Refined drafts leave your machine to the selected LLM API. Secret Guard scans your draft, personal profile, chat context, and clarification answers—pattern-based detection can miss things, so never paste production passwords or private keys.</li>
         <li><strong>Manual control:</strong> PromptRefine never auto-submits or clicks Send, preserves your original draft on every failure, and supports Undo after replacement.</li>
       </ul>
     </section>

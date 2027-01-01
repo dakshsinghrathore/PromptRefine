@@ -14,8 +14,28 @@ const SECRET_PATTERNS = [
     regex: /\bgsk_[A-Za-z0-9]{20,}\b/g,
   },
   {
+    name: 'Anthropic API Key',
+    regex: /\bsk-ant-[A-Za-z0-9_\-]{20,}\b/g,
+  },
+  {
     name: 'OpenAI / API Secret Key',
     regex: /\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}\b/g,
+  },
+  {
+    name: 'xAI API Key',
+    regex: /\bxai-[A-Za-z0-9_\-]{20,}\b/g,
+  },
+  {
+    name: 'Hugging Face Token',
+    regex: /\bhf_[A-Za-z0-9]{25,}\b/g,
+  },
+  {
+    name: 'npm Access Token',
+    regex: /\bnpm_[A-Za-z0-9]{30,}\b/g,
+  },
+  {
+    name: 'SendGrid API Key',
+    regex: /\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{20,}\b/g,
   },
   {
     name: 'Google API Key',
@@ -38,15 +58,41 @@ const SECRET_PATTERNS = [
     regex: /\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b/g,
   },
   {
+    name: 'Authorization Bearer Token',
+    regex: /\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9_\-.~+/=]{16,})/gi,
+    captureGroup: 1,
+  },
+  {
     name: 'Database URI with Credentials',
     regex: /\b(?:postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis):\/\/[^:\s/]+:[^@\s]+@[^\s]+/gi,
   },
   {
     name: 'Env Secret Assignment',
-    regex: /(?:^|\n)\s*[A-Z][A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY)\s*=\s*["']?([^\s"']{12,})["']?/gm,
+    regex: /(?:^|[\s,;{])[A-Za-z0-9_]*(?:API_?KEY|SECRET|ACCESS_?TOKEN|AUTH_?TOKEN|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY)\s*[:=]\s*["']?([^\s"',;}]{12,})["']?/gim,
     captureGroup: 1,
+    requireEntropy: true,
   },
 ];
+
+function isIgnorablePlaceholder(value) {
+  if (!value) return true;
+  if (/^\[REDACTED_SECRET_\d+\]$/.test(value)) return true;
+  if (/^<[^>]+>$/.test(value)) return true;
+  if (/^(?:your[_-]|example[_-]|replace[_-]|dummy[_-]|placeholder|changeme|xxxxxxxx)/i.test(value)) return true;
+  return false;
+}
+
+function shouldSkipMatch(rule, target) {
+  if (isIgnorablePlaceholder(target)) return true;
+  if (rule.requireEntropy) {
+    // Avoid false-positives on plain lowercase English words in prose (e.g., "password=checkmyemail")
+    const hasDigit = /\d/.test(target);
+    const hasUpperAndLower = /[a-z]/.test(target) && /[A-Z]/.test(target);
+    const hasSymbol = /[_\-.+/=:@]/.test(target);
+    if (!hasDigit && !hasUpperAndLower && !hasSymbol) return true;
+  }
+  return false;
+}
 
 /**
  * Scans text for probable secrets without mutating input.
@@ -66,7 +112,7 @@ export function scanForSecrets(text) {
     let match;
     while ((match = regex.exec(text)) !== null) {
       const target = rule.captureGroup && match[rule.captureGroup] ? match[rule.captureGroup] : match[0];
-      if (/^\[REDACTED_SECRET_\d+\]$/.test(target)) continue;
+      if (shouldSkipMatch(rule, target)) continue;
       foundTypes.add(rule.name);
       count += 1;
       if (count > 25) break;
@@ -99,8 +145,8 @@ export function redactSecrets(text) {
     const regex = new RegExp(rule.regex.source, rule.regex.flags);
     sanitizedText = sanitizedText.replace(regex, (fullMatch, captured) => {
       const target = rule.captureGroup && captured ? captured : fullMatch;
-      // Avoid double-redacting an already masked placeholder (keeps redaction idempotent & lossless)
-      if (/^\[REDACTED_SECRET_\d+\]$/.test(target)) {
+      // Avoid double-redacting an already masked placeholder or obvious template text
+      if (shouldSkipMatch(rule, target)) {
         return fullMatch;
       }
 
@@ -123,6 +169,49 @@ export function redactSecrets(text) {
     map,
     types: Array.from(types),
     count: index,
+  };
+}
+
+/**
+ * Scans all outbound prompt surfaces (draft, personal profile, clarification answers)
+ * and labels where each probable secret was found.
+ */
+export function scanFields({ draft = '', personalContext = '', clarificationAnswers = null } = {}) {
+  const types = new Set();
+  const sources = [];
+  let count = 0;
+
+  const draftScan = scanForSecrets(draft);
+  if (draftScan.hasSecrets) {
+    sources.push('draft');
+    count += draftScan.count;
+    draftScan.types.forEach((t) => types.add(t));
+  }
+
+  const profileScan = scanForSecrets(personalContext);
+  if (profileScan.hasSecrets) {
+    sources.push('personal_profile');
+    count += profileScan.count;
+    profileScan.types.forEach((t) => types.add(`${t} (in personal profile)`));
+  }
+
+  if (Array.isArray(clarificationAnswers) && clarificationAnswers.length > 0) {
+    const combinedAnswers = clarificationAnswers
+      .map((item) => `${item?.question || ''} ${item?.answer || ''}`)
+      .join('\n');
+    const answerScan = scanForSecrets(combinedAnswers);
+    if (answerScan.hasSecrets) {
+      sources.push('clarification_answers');
+      count += answerScan.count;
+      answerScan.types.forEach((t) => types.add(`${t} (in clarification answer)`));
+    }
+  }
+
+  return {
+    hasSecrets: count > 0,
+    types: Array.from(types),
+    count,
+    sources,
   };
 }
 

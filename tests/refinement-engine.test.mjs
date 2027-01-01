@@ -358,3 +358,45 @@ test('refinePrompt masks secrets before fetch and restores them locally after re
   assert.equal(res.redactedCount, 1);
   assert.ok(res.refinedPrompt.includes(fakeKey), 'Secret must be restored locally in draft');
 });
+
+test('refinePrompt masks secrets inside personalContext and clarificationAnswers when maskSecrets=true', async () => {
+  const profileKey = 'sk-ant-' + 'api03-AbCdEfGhIjKlMnOpQrStUvWx9999';
+  const answerKey = 'hf_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz9999';
+  let sentBody = '';
+
+  const res = await refinePrompt({
+    draft: 'Debug my API call timeout issue cleanly.',
+    platformName: 'ChatGPT',
+    settings: { ...DEFAULT_SETTINGS, provider: 'groq', personalContext: `My key is ${profileKey}` },
+    apiKey: 'gsk_provider_key_test',
+    clarificationAnswers: [{ question: 'Which token?', answer: answerKey }],
+    maskSecrets: true,
+    fetchImpl: async (_url, options) => {
+      sentBody = options.body;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'refine',
+                  category: 'debugging',
+                  reason: 'Structured debug request',
+                  refined_prompt: 'Diagnose why the API call times out and identify the root cause.',
+                  clarifying_questions: [],
+                }),
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+
+  assert.equal(sentBody.includes(profileKey), false, 'Profile secret must NOT be transmitted');
+  assert.equal(sentBody.includes(answerKey), false, 'Clarification secret must NOT be transmitted');
+  assert.equal(res.redactedCount, 2);
+});

@@ -1,4 +1,5 @@
 import { LIMITS } from '../core/constants.js';
+import { scanForSecrets } from '../core/secret-guard.js';
 import { getSettings, saveSettings } from '../core/storage.js';
 
 const personalContext = document.getElementById('personalContext');
@@ -25,9 +26,16 @@ personalContext.addEventListener('input', () => {
 
 saveContextBtn.addEventListener('click', async () => {
   const trimmed = personalContext.value.trim().slice(0, LIMITS.MAX_PERSONAL_CONTEXT_LENGTH);
+  const scan = scanForSecrets(trimmed);
+  if (scan.hasSecrets) {
+    saveStatus.className = 'hint warn';
+    saveStatus.textContent = `Blocked: possible secret detected (${scan.types.join(', ')}). Remove it before saving.`;
+    return;
+  }
   await saveSettings({ personalContext: trimmed });
   personalContext.value = trimmed;
   updateCount();
+  saveStatus.className = 'hint ok';
   saveStatus.textContent = 'Saved locally.';
   setTimeout(() => {
     saveStatus.textContent = '';

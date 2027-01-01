@@ -94,9 +94,9 @@ The **Options** page lets you save a short profile (your stack, skill level and 
 - Your profile, if you set one
 - Your answers to clarifying questions
 
-**Secrets:** when Secret Guard finds a likely secret in your draft, you choose **Mask & Refine**, **Send Unmasked** or **Cancel**. Secrets found in chat history are masked automatically. Secret Guard does **not** scan your personal profile or clarification answers. Detection is pattern-based and can miss things, so don't rely on it, and keep secrets out of your profile and answers.
+**Secrets:** when Secret Guard finds a likely secret in your draft, personal profile, or clarification answers, you choose **Mask & Refine**, **Send Unmasked** or **Cancel**. Secrets found in chat history are masked automatically, and saving a probable secret into your profile is blocked on the Options page. Detection is pattern-based and can miss things, so don't rely on it completely.
 
-**Stored in your browser:** API keys and settings. Keys are never exposed to chat websites, but local storage does not protect them from someone with access to your browser profile. Prompts are not saved, and there is no analytics or telemetry.
+**Stored in your browser:** API keys and settings. Keys are never exposed to chat websites. By default they persist in `chrome.storage.local` (not encrypted at rest against local OS access); turn on **Session-only API keys** under **Providers** to keep them in RAM-only `chrome.storage.session` (cleared when the browser closes). Prompts are not saved, and there is no analytics or telemetry.
 
 Check your provider's data terms. On Gemini's free tier, Google may use prompts to improve its products.
 

@@ -1,21 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDERS } from '../src/core/constants.js';
-import { getApiKey, getAllApiKeyStatus, getPublicSettings, getSettings, maskKey, saveSettings, setApiKey } from '../src/core/storage.js';
+import { getApiKey, getAllApiKeyStatus, getPublicSettings, getSettings, maskKey, saveSettings, setApiKey, setSessionOnlyKeys } from '../src/core/storage.js';
 
-function createMockChromeStorage() {
+function createMockArea() {
   const store = {};
   return {
     store,
-    storage: {
-      local: {
-        async get(key) {
-          return { [key]: store[key] };
-        },
-        async set(obj) {
-          Object.assign(store, obj);
-        },
+    api: {
+      async get(key) {
+        return { [key]: store[key] };
       },
+      async set(obj) {
+        Object.assign(store, obj);
+      },
+      async remove(key) {
+        delete store[key];
+      },
+    },
+  };
+}
+
+function createMockChromeStorage() {
+  const local = createMockArea();
+  const session = createMockArea();
+  return {
+    store: local.store,
+    sessionStore: session.store,
+    storage: {
+      local: local.api,
+      session: session.api,
     },
   };
 }
@@ -85,6 +99,45 @@ test('migrates retired llama-3.1-8b-instant Groq model to openai/gpt-oss-20b and
     assert.equal(migrated.models.groq, 'openai/gpt-oss-20b');
     assert.equal(migrated.verbosity, 'quick');
     assert.equal(mock.store.promptrefine_settings.models.groq, 'openai/gpt-oss-20b');
+  } finally {
+    delete globalThis.chrome;
+  }
+});
+
+test('setSessionOnlyKeys migrates keys cleanly between local and session and purges the old area', async () => {
+  const mock = createMockChromeStorage();
+  globalThis.chrome = mock;
+
+  try {
+    await setApiKey('groq', 'gsk_local_secret_12345');
+    assert.equal(mock.store.promptrefine_api_keys.groq, 'gsk_local_secret_12345');
+    assert.equal(mock.sessionStore.promptrefine_api_keys, undefined);
+
+    // Enable session-only mode -> moves key to RAM session storage & wipes disk local storage
+    const toSession = await setSessionOnlyKeys(true);
+    assert.equal(toSession.area, 'session');
+    assert.equal(toSession.migratedCount, 1);
+    assert.equal(mock.store.promptrefine_api_keys, undefined, 'local disk key must be purged');
+    assert.equal(mock.sessionStore.promptrefine_api_keys.groq, 'gsk_local_secret_12345');
+    assert.equal(await getApiKey('groq'), 'gsk_local_secret_12345');
+
+    const pub = await getPublicSettings();
+    assert.equal(pub.sessionOnlyKeys, true);
+    assert.equal(pub.hasActiveKey, true);
+    assert.equal(JSON.stringify(pub).includes('gsk_local_secret'), false);
+
+    // Writing another key in session-only mode must NOT touch local storage
+    await setApiKey('gemini', 'AIza_session_only_99999');
+    assert.equal(mock.store.promptrefine_api_keys, undefined);
+    assert.equal(await getApiKey('gemini'), 'AIza_session_only_99999');
+
+    // Disable session-only mode -> migrates back to local & clears session
+    const toLocal = await setSessionOnlyKeys(false);
+    assert.equal(toLocal.area, 'local');
+    assert.equal(toLocal.migratedCount, 2);
+    assert.equal(mock.sessionStore.promptrefine_api_keys, undefined);
+    assert.equal(mock.store.promptrefine_api_keys.groq, 'gsk_local_secret_12345');
+    assert.equal(mock.store.promptrefine_api_keys.gemini, 'AIza_session_only_99999');
   } finally {
     delete globalThis.chrome;
   }

@@ -10,7 +10,7 @@ import { LIMITS, MESSAGE_TYPES, PROVIDERS } from '../core/constants.js';
 import { ERROR_CODES, PromptRefineError } from '../core/errors.js';
 import { getProvider } from '../core/providers/index.js';
 import { refinePrompt } from '../core/refinement-engine.js';
-import { scanForSecrets } from '../core/secret-guard.js';
+import { scanFields } from '../core/secret-guard.js';
 import { getApiKey, getPublicSettings, getSettings } from '../core/storage.js';
 
 const CONTEXT_MENU_ID = 'promptrefine-refine-selection';
@@ -186,14 +186,19 @@ async function handleRefineMessage(message, sender) {
   const userChoseMask = Boolean(message.maskSecrets);
   const userChoseProceedUnmasked = Boolean(message.allowUnmaskedSecrets);
 
-  // Check for probable secrets before transmitting to a third-party provider
+  // Check for probable secrets across draft, personal profile, and clarification answers before transmission
   if (settings.detectSecrets && !userChoseMask && !userChoseProceedUnmasked) {
-    const scan = scanForSecrets(draft);
+    const scan = scanFields({
+      draft,
+      personalContext: settings.personalContext || '',
+      clarificationAnswers,
+    });
     if (scan.hasSecrets) {
       return {
         action: 'secret_warning',
         secretTypes: scan.types,
         secretCount: scan.count,
+        sources: scan.sources,
       };
     }
   }

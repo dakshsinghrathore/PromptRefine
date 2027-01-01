@@ -110,6 +110,7 @@ export const DEFAULT_SETTINGS = {
   includeThreadContext: true,
   detectSecrets: true,
   showFloatingButton: true,
+  sessionOnlyKeys: false, // false = chrome.storage.local (persists); true = chrome.storage.session (RAM-only, cleared on exit)
   personalContext: '',
   requestTimeoutMs: 25000,
 };

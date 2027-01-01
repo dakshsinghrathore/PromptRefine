@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redactSecrets, restoreSecrets, scanForSecrets } from '../src/core/secret-guard.js';
+import { redactSecrets, restoreSecrets, scanFields, scanForSecrets } from '../src/core/secret-guard.js';
 
 const FAKE_GROQ = 'gsk_' + 'A1b2C3d4E5f6G7h8I9j0K1l2';
 const FAKE_OPENAI = 'sk-proj-' + 'AbCdEfGhIjKlMnOpQrStUvWx1234';
@@ -44,4 +44,40 @@ test('redacts and restores secrets losslessly', () => {
   // Idempotency: re-scanning redacted text should report zero remaining secrets
   const rescan = scanForSecrets(redacted.sanitizedText);
   assert.equal(rescan.hasSecrets, false);
+});
+
+test('detects expanded token formats and ignores placeholders/plain prose', () => {
+  const anth = 'sk-ant-' + 'api03-AbCdEfGhIjKlMnOpQrStUvWx1234';
+  const hf = 'hf_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234';
+  const xai = 'xai-' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234';
+  const npm = 'npm_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234567890';
+  const sg = 'SG.' + 'AbCdEfGhIjKlMnOpQr' + '.' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234';
+  const bearer = 'Authorization: Bearer ' + 'tok_live_9876543210abcdef';
+  const inlineEnv = 'api_key=AbCdEf1234567890';
+
+  const scan = scanForSecrets([anth, hf, xai, npm, sg, bearer, inlineEnv].join('\n'));
+  assert.equal(scan.hasSecrets, true);
+  assert.ok(scan.types.includes('Anthropic API Key'));
+  assert.ok(scan.types.includes('Hugging Face Token'));
+  assert.ok(scan.types.includes('xAI API Key'));
+  assert.ok(scan.types.includes('npm Access Token'));
+  assert.ok(scan.types.includes('SendGrid API Key'));
+  assert.ok(scan.types.includes('Authorization Bearer Token'));
+  assert.ok(scan.types.includes('Env Secret Assignment'));
+
+  // Placeholders & plain English words must not trigger false positives
+  const clean = scanForSecrets('API_KEY=your_api_key_here\nTOKEN=<paste-token>\npassword=checkmyemailnow');
+  assert.equal(clean.hasSecrets, false);
+});
+
+test('scanFields catches secrets across draft, personalContext, and clarificationAnswers', () => {
+  const res = scanFields({
+    draft: 'Help me debug my React app crash',
+    personalContext: `Using key ${FAKE_GROQ}`,
+    clarificationAnswers: [{ question: 'Which token?', answer: `hf_${'A1b2C3d4E5f6G7h8I9j0K1l2M3n4'}` }],
+  });
+  assert.equal(res.hasSecrets, true);
+  assert.deepEqual(res.sources, ['personal_profile', 'clarification_answers']);
+  assert.ok(res.types.some((t) => t.includes('in personal profile')));
+  assert.ok(res.types.some((t) => t.includes('in clarification answer')));
 });

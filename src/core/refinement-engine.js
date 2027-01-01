@@ -469,16 +469,37 @@ export async function refinePrompt({
     );
   }
 
-  // Reversible client-side secret redaction
+  // Reversible client-side secret redaction for draft, plus redaction for profile & clarifications
   let workingDraft = rawDraft;
   let secretMap = {};
   let redactedCount = 0;
+  let safePersonalContext = settings.personalContext || '';
+  let safeClarificationAnswers = clarificationAnswers;
 
   if (maskSecrets) {
     const redacted = redactSecrets(rawDraft);
     workingDraft = redacted.sanitizedText;
     secretMap = redacted.map;
     redactedCount = redacted.count;
+
+    if (safePersonalContext.trim()) {
+      const profileRedacted = redactSecrets(safePersonalContext);
+      safePersonalContext = profileRedacted.sanitizedText;
+      redactedCount += profileRedacted.count;
+    }
+
+    if (Array.isArray(clarificationAnswers) && clarificationAnswers.length > 0) {
+      safeClarificationAnswers = clarificationAnswers.map((item) => {
+        const qRed = redactSecrets(String(item?.question || ''));
+        const aRed = redactSecrets(String(item?.answer || ''));
+        redactedCount += qRed.count + aRed.count;
+        return {
+          ...item,
+          question: qRed.sanitizedText,
+          answer: aRed.sanitizedText,
+        };
+      });
+    }
   }
 
   const mode = normalizeRefinementMode(verbosityOverride || settings.verbosity, 'detailed');
@@ -538,9 +559,9 @@ export async function refinePrompt({
   const userMessage = buildUserMessage({
     draft: workingDraft,
     hint,
-    personalContext: settings.personalContext || '',
+    personalContext: safePersonalContext,
     threadContext: safeThreadContext,
-    clarificationAnswers,
+    clarificationAnswers: safeClarificationAnswers,
   });
 
   const startedAt = Date.now();

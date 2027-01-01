@@ -196,3 +196,7 @@ code {
 .hint.ok {
   color: var(--success);
 }
+
+.hint.warn {
+  color: #fbbf24;
+}

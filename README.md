@@ -12,7 +12,9 @@
 
 PromptRefine is a Chromium extension that rewrites your draft in the chat box, so you spend fewer turns correcting the model. It **never presses Send**, and you can undo any change. It has no backend of its own: you bring an API key, and your browser calls that provider directly.
 
-<!-- Add a short demo GIF here, e.g. ![PromptRefine demo](assets/demo.gif) -->
+![PromptRefine demo](assets/demo.gif)
+
+*Captured in Brave on Google Gemini using the installed PromptRefine extension (trimmed and sped up, with the masked API key field blurred).*
 
 ## Example
 
@@ -32,8 +34,8 @@ PromptRefine is a Chromium extension that rewrites your draft in the chat box, s
 - **Three modes:** Quick, Detailed (default) and Engineering.
 - **Task-aware:** adapts to debugging, learning, research, writing, planning and more.
 - **Asks instead of guessing:** up to 3 optional questions when a new chat's draft is ambiguous.
-- **Follows the conversation:** can use up to the last 4 visible turns to understand follow-ups.
-- **Catches secrets:** warns you about likely API keys and tokens in your draft before anything is sent.
+- **Follows the conversation:** can use up to the last 4 visible turns on Gemini, ChatGPT and Claude (filtered to drop unrelated prior instructions) to understand follow-ups.
+- **Catches secrets:** warns you about likely API keys and tokens in your draft, personal profile and clarification answers before anything is sent.
 - **Keeps your work safe:** if a request or replacement fails, your draft stays as it was.
 
 ## Install
@@ -67,7 +69,7 @@ Open the popup, go to **Providers**, choose a provider, paste your key, click **
 
 Write a draft, then refine it in any of these ways:
 
-- Press `Alt+Shift+P` (change it at `chrome://extensions/shortcuts`)
+- Press `Alt+Shift+P` (change it at `chrome://extensions/shortcuts`; the UI updates to show your active binding)
 - Click the floating **Refine** button beside the chat box
 - Click **Refine Draft** in the popup
 - Right-click the text and choose **Refine prompt with PromptRefine**
@@ -103,6 +105,7 @@ Check your provider's data terms. On Gemini's free tier, Google may use prompts 
 ## Limitations
 
 - Chat sites change their markup often. If replacement fails, you get a preview to copy.
+- Thread context extraction is not yet enabled on Grok.
 - Free tiers have rate limits. Wait and retry if you hit one.
 - Not on the Chrome Web Store.
 

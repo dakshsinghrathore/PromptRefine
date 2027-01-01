@@ -668,6 +668,48 @@
     return normAfter.includes(probe);
   }
 
+  /**
+   * Observes synchronous beforeinput/input signals while invoking a single DOM edit strategy.
+   * Modern framework editors (Quill/ProseMirror/Angular rich-textarea) may call preventDefault()
+   * on beforeinput or emit input and commit the DOM mutation asynchronously; detecting that keeps
+   * us from firing a competing second strategy (execCommand + paste) that causes double-paste.
+   */
+  function trackEditorActivity(el, fn) {
+    const doc = el?.ownerDocument || global.document;
+    let beforeInputPrevented = false;
+    let inputFired = false;
+
+    const onBeforeInput = (ev) => {
+      if (ev?.defaultPrevented) beforeInputPrevented = true;
+    };
+    const onInput = () => {
+      inputFired = true;
+    };
+
+    const targets = [];
+    for (const t of [el, doc]) {
+      if (t && typeof t.addEventListener === 'function' && !targets.includes(t)) {
+        t.addEventListener('beforeinput', onBeforeInput);
+        t.addEventListener('input', onInput);
+        targets.push(t);
+      }
+    }
+
+    let value;
+    try {
+      value = fn();
+    } finally {
+      for (const t of targets) {
+        if (typeof t.removeEventListener === 'function') {
+          t.removeEventListener('beforeinput', onBeforeInput);
+          t.removeEventListener('input', onInput);
+        }
+      }
+    }
+
+    return { value, beforeInputPrevented, inputFired };
+  }
+
   function replaceViaPasteEvent(el, text, { atomic = true, beforeText = '' } = {}) {
     if (typeof global.ClipboardEvent !== 'function' || typeof global.DataTransfer !== 'function') {
       return { ok: false, pending: false, mutated: false };
@@ -675,14 +717,23 @@
     try {
       focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
-      const dispatch = dispatchSyntheticPaste(el, text);
+      const activity = trackEditorActivity(el, () => dispatchSyntheticPaste(el, text));
+      const dispatch = activity.value;
       if (!dispatch.dispatched) return { ok: false, pending: false, mutated: false };
       const res = verifyReplacement(el, text);
       if (res.ok) return { ok: true, atomic, pending: false, mutated: true };
+      const textChanged = normalizeForCompare(res.actual) !== normalizeForCompare(beforeText);
       const mutated = hasInsertedCandidateText(beforeText, res.actual, text);
-      // If the editor called preventDefault(), it claimed the paste (possibly flushing async on Quill/ProseMirror).
-      // NEVER dispatch a second paste or clear+retry on top of a claimed paste!
-      return { ok: false, atomic, pending: dispatch.defaultPrevented || mutated, mutated };
+      // If the editor called preventDefault(), fired beforeinput/input, or changed the text at all,
+      // it claimed the paste (possibly flushing async on Quill/ProseMirror).
+      // NEVER dispatch a second strategy or clear+retry on top of a claimed paste!
+      const claimed =
+        dispatch.defaultPrevented ||
+        activity.beforeInputPrevented ||
+        activity.inputFired ||
+        textChanged ||
+        mutated;
+      return { ok: false, atomic, pending: claimed, mutated: mutated || textChanged };
     } catch {
       return { ok: false, pending: false, mutated: false };
     }
@@ -694,16 +745,25 @@
     try {
       focusEditorWithoutScroll(el);
       selectAllContentEditable(el);
-      doc.execCommand('insertText', false, text);
+      const activity = trackEditorActivity(el, () => Boolean(doc.execCommand('insertText', false, text)));
       const res = verifyReplacement(el, text);
       if (res.ok) {
         if (text.length > 0) el.classList?.remove?.('ql-blank');
         return { ok: true, atomic, pending: false, mutated: true };
       }
+      const textChanged = normalizeForCompare(res.actual) !== normalizeForCompare(beforeText);
       const mutated = hasInsertedCandidateText(beforeText, res.actual, text);
-      // If execCommand already mutated the editor to contain candidate text (e.g., async URL auto-linkify
-      // or partial append), STOP immediately so fallback paste NEVER inserts a second copy!
-      return { ok: false, atomic, pending: mutated, mutated };
+      // On framework editors (Quill/ProseMirror/rich-textarea), execCommand returning true or
+      // firing a prevented beforeinput / input event means the editor may commit asynchronously;
+      // STOP immediately so fallback paste NEVER inserts a second copy!
+      const deferredOnFramework = isFrameworkEditor(el) && activity.value === true;
+      const claimed =
+        activity.beforeInputPrevented ||
+        activity.inputFired ||
+        textChanged ||
+        mutated ||
+        deferredOnFramework;
+      return { ok: false, atomic, pending: claimed, mutated: mutated || textChanged };
     } catch {
       return { ok: false, pending: false, mutated: false };
     }
@@ -783,7 +843,16 @@
 
     // Phase 2: One controlled clear + retry (prevents appending on quirky editors without raw DOM wipe on Quill/ProseMirror)
     if (interactiveStrategies.length > 0 && (previousText.length > 0 || text.length > 0)) {
-      clearContentEditable(el, { allowDomWipe: !frameworkEditor });
+      const cleared = clearContentEditable(el, { allowDomWipe: !frameworkEditor });
+      if (frameworkEditor && previousText.length > 0 && !cleared) {
+        return {
+          ok: false,
+          strategy: 'clear-failed',
+          selected: false,
+          atomic: false,
+          error: 'Could not safely clear the editor before replacing text.',
+        };
+      }
       for (const strategy of interactiveStrategies) {
         const before = readElementText(el);
         const res =
@@ -834,7 +903,7 @@
 
     const text = typeof newText === 'string' ? newText.replace(/\r\n/g, '\n') : '';
     const selectAfter = options.selectAfter !== false;
-    const waitMs = options.settleTimeoutMs ?? 150;
+    const waitMs = options.settleTimeoutMs ?? 300;
     const deadline = Date.now() + waitMs;
 
     while (Date.now() < deadline) {

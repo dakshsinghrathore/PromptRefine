@@ -589,7 +589,7 @@ test('Phase 1 tries atomic paste before destructive clearContentEditable on fram
   assert.equal(res.strategy, 'paste');
   assert.equal(res.atomic, true);
   assert.equal(calls.includes('delete'), false, 'Phase 1 must succeed via atomic paste without calling delete');
-  assert.ok(calls.indexOf('insertText') < calls.indexOf('paste'), 'Phase 1 must try insertText then paste');
+  assert.equal(calls.includes('insertText'), false, 'Gemini must prefer atomic paste without firing execCommand first');
 });
 
 test('tryNativeUndo invokes execCommand undo and strictly verifies expectedText', () => {
@@ -693,8 +693,10 @@ test('execCommand that mutates editor without passing sync verify stops immediat
     ev.preventDefault();
   });
 
-  const adapter = ns.list.find((a) => a.id === 'gemini');
-  const res = adapter.replaceText(editor, refined, { selectAfter: true });
+  const res = ns.base.replaceElementText(editor, refined, {
+    preferredOrder: ['execCommand', 'paste', 'dom'],
+    selectAfter: true,
+  });
 
   assert.equal(pasteCount, 0, 'Must NEVER fire paste after execCommand already inserted candidate text');
   assert.equal(res.ok, false);
@@ -761,4 +763,151 @@ test('Grok adapter detects Tiptap/ProseMirror composer, anchors on form[data-com
   const undoRes = adapter.tryUndo(editor, 'grok rough draft');
   assert.equal(undoRes.ok, true);
   assert.equal(undoRes.strategy, 'native-undo');
+});
+
+test('prevented beforeinput with deferred DOM insert stops immediately so paste never double-inserts', async () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'my react app crashes' }));
+
+  let pasteCount = 0;
+  let execCount = 0;
+  const refined = 'I have a React app that crashes with a TypeError in useEffect. Please help debug it.';
+  const ns = loadAdapters(
+    'example.com',
+    {},
+    editor,
+    {
+      execCommand(cmd, _ui, value) {
+        if (cmd === 'insertText') {
+          execCount += 1;
+          const ev = { type: 'beforeinput', defaultPrevented: true };
+          editor.dispatchEvent(ev);
+          // Simulate editor committing asynchronously after beforeinput preventDefault()
+          setTimeout(() => {
+            editor.textContent = '';
+            editor.appendChild(ns.__doc.createElement('p')).textContent = value;
+          }, 20);
+          return false;
+        }
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    ev.preventDefault();
+    const txt = ev.clipboardData.getData('text/plain');
+    editor.appendChild(ns.__doc.createElement('p')).textContent = txt;
+  });
+
+  const res = await ns.base.replaceElementTextAsync(editor, refined, {
+    preferredOrder: ['execCommand', 'paste', 'dom'],
+    selectAfter: true,
+    settleTimeoutMs: 250,
+  });
+
+  assert.equal(execCount, 1);
+  assert.equal(pasteCount, 0, 'Must NEVER fire paste after prevented beforeinput on execCommand');
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'execCommand');
+  assert.equal(ns.base.readElementText(editor), refined);
+});
+
+test('execCommand returning true on a framework editor with unchanged DOM halts instead of racing paste', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'old draft' }));
+
+  let pasteCount = 0;
+  const ns = loadAdapters(
+    'example.com',
+    {},
+    editor,
+    {
+      execCommand(cmd) {
+        return cmd === 'insertText'; // returns true, DOM commits asynchronously
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    ev.preventDefault();
+  });
+
+  const res = ns.base.replaceElementText(editor, 'Refined prompt text.', {
+    preferredOrder: ['execCommand', 'paste', 'dom'],
+  });
+
+  assert.equal(pasteCount, 0, 'Must NOT fire paste when framework editor accepted execCommand');
+  assert.equal(res.ok, false);
+  assert.equal(res.pending, true);
+});
+
+test('paste that clears DOM synchronously without preventDefault stops before Phase 2 retry', async () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'old draft' }));
+
+  let pasteCount = 0;
+  let deleteCount = 0;
+  const refined = 'Single copy settled asynchronously after sync clear.';
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        if (cmd === 'delete') deleteCount += 1;
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    // Intentionally do NOT call ev.preventDefault() — simulate clearing now and inserting async
+    editor.textContent = '';
+    const txt = ev.clipboardData.getData('text/plain');
+    setTimeout(() => {
+      editor.appendChild(ns.__doc.createElement('p')).textContent = txt;
+    }, 20);
+  });
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const res = await adapter.replaceTextAsync(editor, refined, { selectAfter: true, settleTimeoutMs: 250 });
+
+  assert.equal(pasteCount, 1);
+  assert.equal(deleteCount, 0);
+  assert.equal(res.ok, true);
+  assert.equal(adapter.readText(editor), refined);
+});
+
+test('Phase 2 aborts instead of appending when clearContentEditable cannot clear a framework editor', () => {
+  const editor = createMockElement('div', { contenteditable: 'true', classes: ['ql-editor'] });
+  editor.appendChild(createMockElement('p', { text: 'keep original intact' }));
+
+  let insertCalls = 0;
+  let deleteCalls = 0;
+  const ns = loadAdapters(
+    'gemini.google.com',
+    { 'rich-textarea .ql-editor[contenteditable="true"]': [editor] },
+    editor,
+    {
+      execCommand(cmd) {
+        if (cmd === 'insertText') insertCalls += 1;
+        if (cmd === 'delete') deleteCalls += 1;
+        return false; // neither delete nor insertText clears/writes
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  const adapter = ns.list.find((a) => a.id === 'gemini');
+  const res = adapter.replaceText(editor, 'REFINED');
+
+  assert.equal(res.ok, false);
+  assert.equal(res.strategy, 'clear-failed');
+  assert.equal(deleteCalls, 1, 'Should attempt controlled delete once');
+  assert.equal(insertCalls, 1, 'Must never retry insertText in Phase 2 on an uncleared framework editor');
+  assert.equal(adapter.readText(editor), 'keep original intact');
 });

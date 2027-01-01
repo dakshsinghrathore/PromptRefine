@@ -32,7 +32,9 @@
       },
     ],
     preferLast: true,
-    preferredOrder: ['execCommand', 'paste', 'dom'],
+    // Quill's clipboard module intercepts synthetic paste cleanly in a single atomic Delta
+    // (matching ChatGPT, Claude, and Grok), avoiding execCommand+paste race double-inserts.
+    preferredOrder: ['paste', 'execCommand', 'dom'],
   });
 
   ns.list.push(adapter);

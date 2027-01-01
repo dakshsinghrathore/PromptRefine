@@ -81,6 +81,9 @@ test('manifest enforces minimum permissions (no <all_urls>)', () => {
   assert.ok(matches.includes('https://gemini.google.com/*'));
   assert.ok(matches.includes('https://chatgpt.com/*'));
   assert.ok(matches.includes('https://claude.ai/*'));
+  assert.ok(matches.includes('https://grok.com/*'));
+  assert.ok(manifest.content_scripts[0].js.includes('src/content/adapters/grok.js'));
+  assert.ok(manifest.web_accessible_resources[0].matches.includes('https://grok.com/*'));
   assert.ok(!matches.includes('<all_urls>'));
 });
 

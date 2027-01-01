@@ -22,6 +22,12 @@ export const SUPPORTED_PLATFORMS = [
     hosts: ['claude.ai'],
     urlPattern: 'https://claude.ai/*',
   },
+  {
+    id: 'grok',
+    name: 'Grok',
+    hosts: ['grok.com'],
+    urlPattern: 'https://grok.com/*',
+  },
 ];
 
 export const PROVIDERS = {

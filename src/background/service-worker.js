@@ -65,6 +65,7 @@ async function triggerTabRefinement(tab) {
           'src/content/adapters/gemini.js',
           'src/content/adapters/chatgpt.js',
           'src/content/adapters/claude.js',
+          'src/content/adapters/grok.js',
           'src/content/adapters/generic.js',
           'src/content/content.js',
         ],

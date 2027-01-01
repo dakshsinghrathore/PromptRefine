@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <strong>Turn rough drafts into clear prompts, right inside ChatGPT, Claude and Gemini.</strong>
+  <strong>Turn rough drafts into clear prompts, right inside ChatGPT, Claude, Gemini and Grok.</strong>
 </p>
 
 PromptRefine is a Chromium extension that rewrites your draft in the chat box, so you spend fewer turns correcting the model. It **never presses Send**, and you can undo any change. It has no backend of its own: you bring an API key, and your browser calls that provider directly.

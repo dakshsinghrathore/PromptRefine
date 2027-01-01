@@ -238,7 +238,7 @@ function renderPlatforms() {
   } else if (activeHost) {
     els.activeTabStatus.textContent = `Shortcut mode · ${activeHost}`;
   } else {
-    els.activeTabStatus.textContent = 'Open Gemini, ChatGPT, or Claude';
+    els.activeTabStatus.textContent = 'Open Gemini, ChatGPT, Claude, or Grok';
   }
 }
 
@@ -321,6 +321,7 @@ els.refineNowBtn.addEventListener('click', async () => {
           'src/content/adapters/gemini.js',
           'src/content/adapters/chatgpt.js',
           'src/content/adapters/claude.js',
+          'src/content/adapters/grok.js',
           'src/content/adapters/generic.js',
           'src/content/content.js',
         ],

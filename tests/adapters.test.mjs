@@ -187,7 +187,7 @@ function loadAdapters(hostname, selectorMap = {}, activeElement = null, options 
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
 
-  for (const file of ['base.js', 'gemini.js', 'chatgpt.js', 'claude.js', 'generic.js']) {
+  for (const file of ['base.js', 'gemini.js', 'chatgpt.js', 'claude.js', 'grok.js', 'generic.js']) {
     const code = fs.readFileSync(path.join(ADAPTERS_DIR, file), 'utf8');
     vm.runInContext(code, sandbox, { filename: file });
   }
@@ -208,6 +208,11 @@ test('matches Gemini, ChatGPT, and Claude hosts cleanly', () => {
 
   const claudeNs = loadAdapters('claude.ai');
   assert.equal(claudeNs.list.find((a) => a.matchesHost('claude.ai')).id, 'claude');
+
+  const grokNs = loadAdapters('grok.com');
+  assert.equal(grokNs.list.find((a) => a.matchesHost('grok.com')).id, 'grok');
+  assert.equal(grokNs.list.find((a) => a.matchesHost('sub.grok.com')).id, 'grok');
+  assert.equal(grokNs.list.some((a) => a.matchesHost('notgrok.com')), false);
 });
 
 test('reads multiline contenteditable text, replaces safely, verifies, and supports Undo', () => {
@@ -694,4 +699,66 @@ test('execCommand that mutates editor without passing sync verify stops immediat
   assert.equal(pasteCount, 0, 'Must NEVER fire paste after execCommand already inserted candidate text');
   assert.equal(res.ok, false);
   assert.equal(res.mutated, true);
+});
+
+test('Grok adapter detects Tiptap/ProseMirror composer, anchors on form[data-composer], replaces cleanly, and supports Undo', async () => {
+  const formRect = { width: 640, height: 56, top: 420, bottom: 476, left: 200, right: 840 };
+  const innerRect = { width: 520, height: 24, top: 436, bottom: 460, left: 248, right: 768 };
+
+  const composerForm = createMockElement('form', { rect: formRect });
+  const editor = createMockElement('div', {
+    contenteditable: 'true',
+    classes: ['tiptap', 'ProseMirror'],
+    rect: innerRect,
+  });
+  editor.closest = (sel) => (sel.includes('form[data-composer]') ? composerForm : null);
+  editor.appendChild(createMockElement('p', { text: 'grok rough draft' }));
+
+  const ns = loadAdapters(
+    'grok.com',
+    {
+      'form[data-composer] [data-query-bar-editor][contenteditable="true"]': [editor],
+    },
+    null,
+    {
+      execCommand(cmd) {
+        if (cmd === 'undo') {
+          editor.textContent = '';
+          editor.appendChild(ns.__doc.createElement('p')).textContent = 'grok rough draft';
+          return true;
+        }
+        return false;
+      },
+    }
+  );
+  editor.ownerDocument = ns.__doc;
+
+  // Simulate Tiptap/ProseMirror paste handler replacing selected content cleanly
+  let pasteCount = 0;
+  editor.addEventListener('paste', (ev) => {
+    pasteCount += 1;
+    ev.preventDefault();
+    const txt = ev.clipboardData.getData('text/plain');
+    editor.textContent = '';
+    editor.appendChild(ns.__doc.createElement('p')).textContent = txt;
+  });
+
+  const adapter = ns.list.find((a) => a.id === 'grok');
+  assert.ok(adapter);
+  assert.equal(adapter.findInput(), editor);
+  assert.deepEqual(adapter.getAnchorRect(editor), formRect, 'FAB anchor must align to outer rounded composer form');
+  assert.equal(adapter.getRecentContext(), '', 'No unverified conversation selectors should run');
+
+  const refined = 'Clear, structured prompt for Grok.\n\nKeep the explanation concise.';
+  const res = await adapter.replaceTextAsync(editor, refined, { selectAfter: true });
+  assert.equal(pasteCount, 1);
+  assert.equal(res.ok, true);
+  assert.equal(res.strategy, 'paste');
+  assert.equal(res.atomic, true);
+  assert.equal(res.selected, true);
+  assert.equal(adapter.readText(editor), refined);
+
+  const undoRes = adapter.tryUndo(editor, 'grok rough draft');
+  assert.equal(undoRes.ok, true);
+  assert.equal(undoRes.strategy, 'native-undo');
 });

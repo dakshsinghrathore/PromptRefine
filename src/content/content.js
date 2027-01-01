@@ -17,7 +17,7 @@
     OPEN_OPTIONS: 'PROMPTREFINE_OPEN_OPTIONS',
   };
 
-  const MATCHED_HOSTS = ['gemini.google.com', 'chatgpt.com', 'chat.openai.com', 'claude.ai'];
+  const MATCHED_HOSTS = ['gemini.google.com', 'chatgpt.com', 'chat.openai.com', 'claude.ai', 'grok.com'];
 
   const state = {
     adapter: null,

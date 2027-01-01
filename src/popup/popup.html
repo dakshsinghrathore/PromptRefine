@@ -63,7 +63,9 @@
         <div class="shortcut-bar">
           <span class="shortcut-label">Global shortcut</span>
           <div class="shortcut-right">
-            <kbd>Alt</kbd><span class="kbd-plus">+</span><kbd>Shift</kbd><span class="kbd-plus">+</span><kbd>P</kbd>
+            <span id="shortcutKeys" class="shortcut-keys">
+              <kbd>Alt</kbd><span class="kbd-plus">+</span><kbd>Shift</kbd><span class="kbd-plus">+</span><kbd>P</kbd>
+            </span>
             <button id="shortcutsBtn" type="button" class="text-link">Edit</button>
           </div>
         </div>
@@ -186,7 +188,7 @@
           </div>
           <div class="key-row">
             <div class="input-with-action">
-              <input id="apiKeyInput" type="password" placeholder="Paste API key…" autocomplete="off" spellcheck="false" />
+              <input id="apiKeyInput" type="password" maxlength="512" placeholder="Paste API key…" autocomplete="off" spellcheck="false" />
               <button id="toggleKeyVisBtn" type="button" class="icon-btn" aria-label="Show API key" title="Show/hide key"></button>
             </div>
             <button id="saveKeyBtn" type="button" class="btn btn-primary">Save</button>

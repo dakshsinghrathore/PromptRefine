@@ -5,8 +5,9 @@
  * into chrome.storage.session (RAM-only, wiped when the browser closes). Keys are never synced.
  */
 
-import { DEFAULT_SETTINGS, PROVIDERS } from './constants.js';
+import { DEFAULT_SETTINGS, LIMITS, PROVIDERS } from './constants.js';
 import { normalizeRefinementMode } from './mode-config.js';
+import { isValidProviderId } from './request-guard.js';
 
 const STORAGE_KEYS = {
   SETTINGS: 'promptrefine_settings',
@@ -107,7 +108,7 @@ export async function saveSettings(partialSettings) {
   };
   next.verbosity = normalizeRefinementMode(next.verbosity, DEFAULT_SETTINGS.verbosity);
 
-  if (!PROVIDERS[next.provider]) {
+  if (!isValidProviderId(next.provider)) {
     next.provider = DEFAULT_SETTINGS.provider;
   }
 
@@ -145,7 +146,7 @@ export async function getAllApiKeyStatus() {
 }
 
 export async function setApiKey(providerId, key) {
-  if (!PROVIDERS[providerId]) {
+  if (!isValidProviderId(providerId)) {
     throw new Error(`Unknown provider: ${providerId}`);
   }
   const { area, storage } = await resolveKeyStorage();
@@ -153,6 +154,9 @@ export async function setApiKey(providerId, key) {
 
   const map = await readKeyMap(storage);
   const trimmed = typeof key === 'string' ? key.trim() : '';
+  if (trimmed.length > LIMITS.MAX_API_KEY_LENGTH) {
+    throw new Error(`API key is too long (max ${LIMITS.MAX_API_KEY_LENGTH} characters).`);
+  }
 
   if (trimmed) {
     map[providerId] = trimmed;
@@ -239,4 +243,41 @@ export async function getPublicSettings() {
     sessionOnlyKeys: Boolean(settings.sessionOnlyKeys),
     hasActiveKey: Boolean(keyStatus[settings.provider]?.configured),
   };
+}
+
+/**
+ * Splits a Chrome command shortcut string (e.g., "Ctrl+Shift+W" or macOS "⌘⇧W")
+ * into displayable key caps. Returns [] when unassigned.
+ */
+export function parseShortcutParts(raw) {
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.includes('+')) {
+    return trimmed
+      .split('+')
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+  // Chrome on macOS returns concatenated modifier glyphs such as "⌃⇧W" or "⌥⇧P"
+  const macParts = trimmed.match(/[⌘⌃⌥⇧]|[^⌘⌃⌥⇧]+/g);
+  return macParts ? macParts.map((p) => p.trim()).filter(Boolean) : [trimmed];
+}
+
+/**
+ * Reads the currently bound keyboard shortcut for `refine-prompt` from chrome.commands.
+ * Requires no extra permissions (top-level `commands` in manifest.json covers getAll()).
+ */
+export async function getActiveShortcut(commandName = 'refine-prompt') {
+  if (typeof chrome === 'undefined' || !chrome.commands || typeof chrome.commands.getAll !== 'function') {
+    return null; // API unavailable (e.g., non-extension preview)
+  }
+  try {
+    const commands = await chrome.commands.getAll();
+    const match = Array.isArray(commands) ? commands.find((c) => c?.name === commandName) : null;
+    if (!match) return null;
+    return typeof match.shortcut === 'string' ? match.shortcut.trim() : '';
+  } catch {
+    return null;
+  }
 }

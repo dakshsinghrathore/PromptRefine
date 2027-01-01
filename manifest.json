@@ -72,6 +72,7 @@
       "resources": [
         "src/styles/floating-button.css"
       ],
+      "use_dynamic_url": true,
       "matches": [
         "https://gemini.google.com/*",
         "https://chatgpt.com/*",

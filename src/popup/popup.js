@@ -1,6 +1,6 @@
 import { MESSAGE_TYPES, PROVIDERS, SUPPORTED_PLATFORMS } from '../core/constants.js';
 import { REFINEMENT_MODES, normalizeRefinementMode } from '../core/mode-config.js';
-import { getAllApiKeyStatus, getSettings, isSessionStorageAvailable, saveSettings, setApiKey, setSessionOnlyKeys } from '../core/storage.js';
+import { getActiveShortcut, getAllApiKeyStatus, getSettings, isSessionStorageAvailable, parseShortcutParts, saveSettings, setApiKey, setSessionOnlyKeys } from '../core/storage.js';
 
 const VERBOSITY_HINTS = {
   quick: REFINEMENT_MODES.quick.hint,
@@ -31,6 +31,7 @@ const els = {
   panelProviders: document.getElementById('panelProviders'),
   platformsRow: document.getElementById('platformsRow'),
   refineNowBtn: document.getElementById('refineNowBtn'),
+  shortcutKeys: document.getElementById('shortcutKeys'),
   shortcutsBtn: document.getElementById('shortcutsBtn'),
   verbosityGroup: document.getElementById('verbosityGroup'),
   verbosityHint: document.getElementById('verbosityHint'),
@@ -268,10 +269,41 @@ function setTesting(testing) {
   els.testBtnLabel.textContent = testing ? 'Testing…' : 'Test Connection';
 }
 
+function renderShortcut(rawShortcut) {
+  if (rawShortcut === null || !els.shortcutKeys) return;
+  els.shortcutKeys.textContent = '';
+  const parts = parseShortcutParts(rawShortcut);
+
+  if (parts.length === 0) {
+    const unset = document.createElement('span');
+    unset.className = 'micro-hint';
+    unset.textContent = 'Not set';
+    els.shortcutKeys.appendChild(unset);
+    els.refineNowBtn.title = 'Refine draft in active tab';
+    return;
+  }
+
+  parts.forEach((key, idx) => {
+    if (idx > 0) {
+      const plus = document.createElement('span');
+      plus.className = 'kbd-plus';
+      plus.textContent = '+';
+      els.shortcutKeys.appendChild(plus);
+    }
+    const kbd = document.createElement('kbd');
+    kbd.textContent = key;
+    els.shortcutKeys.appendChild(kbd);
+  });
+
+  const label = parts.join('+');
+  els.refineNowBtn.title = `Refine draft in active tab (${label})`;
+}
+
 async function init() {
   renderEyeButton();
   settings = await getSettings();
   keyStatus = await getAllApiKeyStatus();
+  renderShortcut(await getActiveShortcut());
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

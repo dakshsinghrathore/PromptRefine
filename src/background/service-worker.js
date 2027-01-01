@@ -10,11 +10,47 @@ import { LIMITS, MESSAGE_TYPES, PROVIDERS } from '../core/constants.js';
 import { ERROR_CODES, PromptRefineError } from '../core/errors.js';
 import { getProvider } from '../core/providers/index.js';
 import { refinePrompt } from '../core/refinement-engine.js';
+import {
+  checkSlidingWindowRate,
+  createBypassTokenStore,
+  isValidModelForProvider,
+  isValidProviderId,
+  sanitizeClarificationAnswers,
+  sanitizePlatformName,
+} from '../core/request-guard.js';
 import { scanFields } from '../core/secret-guard.js';
-import { getApiKey, getPublicSettings, getSettings } from '../core/storage.js';
+import { getActiveShortcut, getApiKey, getPublicSettings, getSettings } from '../core/storage.js';
 
 const CONTEXT_MENU_ID = 'promptrefine-refine-selection';
+const RATE_WINDOW_KEY = 'promptrefine_rate_window';
 const lastRequestByTab = new Map();
+const bypassTokens = createBypassTokenStore();
+let memoryRateWindow = [];
+
+async function enforceGlobalRateLimit() {
+  const session = typeof chrome !== 'undefined' && chrome.storage?.session ? chrome.storage.session : null;
+  let timestamps = memoryRateWindow;
+  if (session) {
+    try {
+      const data = await session.get(RATE_WINDOW_KEY);
+      if (Array.isArray(data?.[RATE_WINDOW_KEY])) timestamps = data[RATE_WINDOW_KEY];
+    } catch {
+      // fall back to in-memory timestamps
+    }
+  }
+  const check = checkSlidingWindowRate(timestamps, Date.now(), { maxRequests: LIMITS.MAX_REQUESTS_PER_MINUTE });
+  memoryRateWindow = check.timestamps;
+  if (session) {
+    session.set({ [RATE_WINDOW_KEY]: check.timestamps }).catch(() => {});
+  }
+  if (!check.allowed) {
+    throw new PromptRefineError(
+      ERROR_CODES.RATE_LIMITED,
+      `Too many refinements in a short window. Wait ~${check.retryAfterSec}s to protect your free-tier quota.`,
+      { retryAfterSec: check.retryAfterSec }
+    );
+  }
+}
 
 function isExtensionPageSender(sender) {
   const baseUrl = chrome.runtime.getURL('');
@@ -90,6 +126,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   lastRequestByTab.delete(tabId);
+  bypassTokens.delete(tabId);
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -104,8 +141,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   switch (message.type) {
     case MESSAGE_TYPES.GET_PUBLIC_SETTINGS: {
-      getPublicSettings()
-        .then((settings) => sendResponse({ ok: true, settings }))
+      Promise.all([getPublicSettings(), getActiveShortcut()])
+        .then(([settings, shortcut]) => sendResponse({ ok: true, settings: { ...settings, shortcut } }))
         .catch(() => sendResponse({ ok: false, error: { code: 'SETTINGS_ERROR', message: 'Failed to load settings.' } }));
       return true;
     }
@@ -140,12 +177,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 async function handleTestConnection(message) {
-  const providerId = PROVIDERS[message.provider] ? message.provider : 'groq';
+  const providerId = isValidProviderId(message.provider) ? message.provider : 'groq';
   const meta = PROVIDERS[providerId];
   const provider = getProvider(providerId);
   const inlineKey = typeof message.apiKey === 'string' ? message.apiKey.trim() : '';
+  if (inlineKey.length > LIMITS.MAX_API_KEY_LENGTH) {
+    throw new PromptRefineError(
+      ERROR_CODES.AUTH_FAILED,
+      `API key is too long (max ${LIMITS.MAX_API_KEY_LENGTH} characters).`
+    );
+  }
   const apiKey = inlineKey || (await getApiKey(providerId));
-  const model = typeof message.model === 'string' && message.model.trim() ? message.model.trim() : meta.defaultModel;
+  const requestedModel = typeof message.model === 'string' ? message.model.trim() : '';
+  if (requestedModel && !isValidModelForProvider(providerId, requestedModel)) {
+    throw new PromptRefineError(
+      ERROR_CODES.PROVIDER_ERROR,
+      `Unsupported model selected for ${meta.name}. Pick a model from the list.`
+    );
+  }
+  const model = requestedModel || meta.defaultModel;
 
   if (!apiKey) {
     throw new PromptRefineError(
@@ -158,11 +208,13 @@ async function handleTestConnection(message) {
 
 async function handleRefineMessage(message, sender) {
   const tabKey = sender?.tab?.id ?? 'popup';
-  const isDeliberateFollowUp =
-    Array.isArray(message.clarificationAnswers) && message.clarificationAnswers.length > 0
-    || Boolean(message.verbosityOverride)
-    || Boolean(message.maskSecrets)
-    || Boolean(message.allowUnmaskedSecrets);
+  const clarificationAnswers = sanitizeClarificationAnswers(message.clarificationAnswers);
+  const allowedVerbosities = new Set(['quick', 'detailed', 'engineering', 'concise', 'balanced', 'blueprint']);
+  const verbosityOverride = allowedVerbosities.has(message.verbosityOverride) ? message.verbosityOverride : null;
+  const userChoseMask = Boolean(message.maskSecrets);
+  const userRequestedUnmasked = Boolean(message.allowUnmaskedSecrets);
+
+  const isDeliberateFollowUp = Boolean(clarificationAnswers || verbosityOverride || userChoseMask || userRequestedUnmasked);
   const now = Date.now();
   const prev = lastRequestByTab.get(tabKey) || 0;
   if (!isDeliberateFollowUp && now - prev < LIMITS.MIN_REQUEST_INTERVAL_MS) {
@@ -171,23 +223,25 @@ async function handleRefineMessage(message, sender) {
       'Please wait a moment before refining again.'
     );
   }
+
+  // Cross-tab sliding-window quota protection (always enforced, even on follow-ups)
+  await enforceGlobalRateLimit();
   lastRequestByTab.set(tabKey, now);
 
   const settings = await getSettings();
   const draft = typeof message.draft === 'string' ? message.draft : '';
-  const platformName = typeof message.platformName === 'string' ? message.platformName : 'AI assistant';
+  const platformName = sanitizePlatformName(message.platformName);
   const threadContext =
     settings.includeThreadContext !== false && typeof message.threadContext === 'string'
       ? message.threadContext
       : '';
-  const clarificationAnswers = Array.isArray(message.clarificationAnswers) ? message.clarificationAnswers : null;
-  const allowedVerbosities = new Set(['quick', 'detailed', 'engineering', 'concise', 'balanced', 'blueprint']);
-  const verbosityOverride = allowedVerbosities.has(message.verbosityOverride) ? message.verbosityOverride : null;
-  const userChoseMask = Boolean(message.maskSecrets);
-  const userChoseProceedUnmasked = Boolean(message.allowUnmaskedSecrets);
+
+  // Require a valid single-use service-worker nonce before allowing unmasked transmission
+  const allowUnmaskedConfirmed =
+    userRequestedUnmasked && bypassTokens.consume(tabKey, message.secretBypassToken);
 
   // Check for probable secrets across draft, personal profile, and clarification answers before transmission
-  if (settings.detectSecrets && !userChoseMask && !userChoseProceedUnmasked) {
+  if (settings.detectSecrets && !userChoseMask && !allowUnmaskedConfirmed) {
     const scan = scanFields({
       draft,
       personalContext: settings.personalContext || '',
@@ -199,11 +253,12 @@ async function handleRefineMessage(message, sender) {
         secretTypes: scan.types,
         secretCount: scan.count,
         sources: scan.sources,
+        secretBypassToken: bypassTokens.issue(tabKey),
       };
     }
   }
 
-  const providerId = PROVIDERS[settings.provider] ? settings.provider : 'groq';
+  const providerId = isValidProviderId(settings.provider) ? settings.provider : 'groq';
   const apiKey = await getApiKey(providerId);
 
   return refinePrompt({

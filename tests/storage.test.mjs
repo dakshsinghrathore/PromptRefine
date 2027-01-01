@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDERS } from '../src/core/constants.js';
-import { getApiKey, getAllApiKeyStatus, getPublicSettings, getSettings, maskKey, saveSettings, setApiKey, setSessionOnlyKeys } from '../src/core/storage.js';
+import { getActiveShortcut, getApiKey, getAllApiKeyStatus, getPublicSettings, getSettings, maskKey, parseShortcutParts, saveSettings, setApiKey, setSessionOnlyKeys } from '../src/core/storage.js';
 
 function createMockArea() {
   const store = {};
@@ -138,6 +138,27 @@ test('setSessionOnlyKeys migrates keys cleanly between local and session and pur
     assert.equal(mock.sessionStore.promptrefine_api_keys, undefined);
     assert.equal(mock.store.promptrefine_api_keys.groq, 'gsk_local_secret_12345');
     assert.equal(mock.store.promptrefine_api_keys.gemini, 'AIza_session_only_99999');
+  } finally {
+    delete globalThis.chrome;
+  }
+});
+
+test('parseShortcutParts and getActiveShortcut read live command bindings safely', async () => {
+  assert.deepEqual(parseShortcutParts('Ctrl+Shift+W'), ['Ctrl', 'Shift', 'W']);
+  assert.deepEqual(parseShortcutParts('Alt+Shift+P'), ['Alt', 'Shift', 'P']);
+  assert.deepEqual(parseShortcutParts('⌃⇧W'), ['⌃', '⇧', 'W']);
+  assert.deepEqual(parseShortcutParts(''), []);
+
+  globalThis.chrome = {
+    commands: {
+      async getAll() {
+        return [{ name: 'refine-prompt', shortcut: 'Ctrl+Shift+W' }];
+      },
+    },
+  };
+  try {
+    assert.equal(await getActiveShortcut(), 'Ctrl+Shift+W');
+    assert.equal(await getActiveShortcut('missing'), null);
   } finally {
     delete globalThis.chrome;
   }

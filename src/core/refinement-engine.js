@@ -16,6 +16,7 @@ import { estimateTokens, getModeConfig, normalizeRefinementMode } from './mode-c
 import { validateRefinedPrompt } from './output-validator.js';
 import { classifyPrompt, resolveEffectiveDepth } from './prompt-classifier.js';
 import { getProvider } from './providers/index.js';
+import { isValidProviderId, sanitizeClarificationAnswers, sanitizePlatformName } from './request-guard.js';
 import { redactSecrets, restoreSecrets } from './secret-guard.js';
 
 export const REFINEMENT_JSON_SCHEMA = {
@@ -270,8 +271,9 @@ export function buildUserMessage({
 
   parts.push(`<user_draft>\n${draft}\n</user_draft>`);
 
-  if (Array.isArray(clarificationAnswers) && clarificationAnswers.length > 0) {
-    const formatted = clarificationAnswers.map((item) => `- ${item.question}: ${item.answer}`).join('\n');
+  const safeClarifications = sanitizeClarificationAnswers(clarificationAnswers);
+  if (safeClarifications) {
+    const formatted = safeClarifications.map((item) => `- ${item.question}: ${item.answer}`).join('\n');
     parts.push(`<user_clarifications>\n${formatted}\n</user_clarifications>`);
   }
 
@@ -433,8 +435,11 @@ export async function refinePrompt({
     );
   }
 
+  const safePlatformName = sanitizePlatformName(platformName);
+  const boundedClarifications = sanitizeClarificationAnswers(clarificationAnswers);
+
   const hint = classifyPrompt(rawDraft);
-  if (hint.isTrivial && (!clarificationAnswers || clarificationAnswers.length === 0)) {
+  if (hint.isTrivial && !boundedClarifications) {
     return {
       action: 'no_op',
       category: hint.category,
@@ -453,7 +458,7 @@ export async function refinePrompt({
     };
   }
 
-  const providerId = PROVIDERS[settings.provider] ? settings.provider : DEFAULT_SETTINGS.provider;
+  const providerId = isValidProviderId(settings.provider) ? settings.provider : DEFAULT_SETTINGS.provider;
   const providerMeta = PROVIDERS[providerId];
   const provider = getProvider(providerId);
   const requestedModel = settings.models?.[providerId];
@@ -474,7 +479,7 @@ export async function refinePrompt({
   let secretMap = {};
   let redactedCount = 0;
   let safePersonalContext = settings.personalContext || '';
-  let safeClarificationAnswers = clarificationAnswers;
+  let safeClarificationAnswers = boundedClarifications;
 
   if (maskSecrets) {
     const redacted = redactSecrets(rawDraft);
@@ -488,13 +493,12 @@ export async function refinePrompt({
       redactedCount += profileRedacted.count;
     }
 
-    if (Array.isArray(clarificationAnswers) && clarificationAnswers.length > 0) {
-      safeClarificationAnswers = clarificationAnswers.map((item) => {
-        const qRed = redactSecrets(String(item?.question || ''));
-        const aRed = redactSecrets(String(item?.answer || ''));
+    if (boundedClarifications) {
+      safeClarificationAnswers = boundedClarifications.map((item) => {
+        const qRed = redactSecrets(item.question);
+        const aRed = redactSecrets(item.answer);
         redactedCount += qRed.count + aRed.count;
         return {
-          ...item,
           question: qRed.sanitizedText,
           answer: aRed.sanitizedText,
         };
@@ -538,12 +542,12 @@ export async function refinePrompt({
   // or on an already clear conversational opinion question
   const allowClarification =
     Boolean(settings.allowClarification) &&
-    !(Array.isArray(clarificationAnswers) && clarificationAnswers.length > 0) &&
+    !boundedClarifications &&
     !contextMeta.isFollowUp &&
     !hint.isConversational;
 
   const systemPrompt = buildSystemPrompt({
-    targetPlatform: platformName,
+    targetPlatform: safePlatformName,
     targetMode: settings.targetMode || 'auto',
     verbosity: mode,
     allowClarification,

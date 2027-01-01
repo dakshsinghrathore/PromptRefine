@@ -9,7 +9,7 @@ const REGISTRY = {
 };
 
 export function getProvider(providerId) {
-  const provider = REGISTRY[providerId];
+  const provider = typeof providerId === 'string' && Object.hasOwn(REGISTRY, providerId) ? REGISTRY[providerId] : null;
   if (!provider) {
     throw new Error(`Unsupported provider: ${providerId}`);
   }

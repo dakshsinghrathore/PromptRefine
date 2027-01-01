@@ -24,6 +24,7 @@
     activeEditor: null,
     showFloatingButton: true,
     includeThreadContext: true,
+    shortcut: 'Alt+Shift+P',
     busy: false,
     isApplyingChange: false,
     lastResult: null, // { originalDraft, refinedDraft, category, reason, latencyMs, redactedCount, editor, inserted }
@@ -151,11 +152,11 @@
     return MATCHED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
   }
 
-  // Mount Shadow DOM root
+  // Mount closed Shadow DOM root so host-page JS cannot read drafts or click Send Unmasked
   const hostEl = document.createElement('div');
   hostEl.id = 'promptrefine-shadow-host';
   hostEl.setAttribute('aria-live', 'polite');
-  const shadow = hostEl.attachShadow({ mode: 'open' });
+  const shadow = hostEl.attachShadow({ mode: 'closed' });
 
   const fallbackStyle = document.createElement('style');
   fallbackStyle.textContent = FALLBACK_CSS;
@@ -479,7 +480,7 @@
     }
   }
 
-  function renderSecretWarningPanel(secretTypes, draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride) {
+  function renderSecretWarningPanel(secretTypes, secretBypassToken, draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride) {
     clearPanel();
     const panel = el('div', 'pr-panel pr-interactive');
     const header = el('div', 'pr-panel-header pr-row pr-between');
@@ -520,7 +521,17 @@
     sendAnywayBtn.type = 'button';
     sendAnywayBtn.addEventListener('click', () => {
       clearPanel();
-      sendRefineRequest({ draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride, allowUnmaskedSecrets: true });
+      sendRefineRequest({
+        draft,
+        fullOriginal,
+        selectionInfo,
+        threadContext,
+        editor,
+        clarificationAnswers,
+        verbosityOverride,
+        allowUnmaskedSecrets: true,
+        secretBypassToken,
+      });
     });
 
     actions.append(cancelBtn, sendAnywayBtn, maskBtn);
@@ -953,6 +964,7 @@
     previewOnly = false,
     maskSecrets = false,
     allowUnmaskedSecrets = false,
+    secretBypassToken = '',
   }) {
     if (state.busy) return;
     setBusy(true, editor);
@@ -967,6 +979,7 @@
         verbosityOverride,
         maskSecrets,
         allowUnmaskedSecrets,
+        secretBypassToken,
       });
 
       if (!response || !response.ok) {
@@ -982,7 +995,17 @@
       const result = response.result;
 
       if (result.action === 'secret_warning') {
-        renderSecretWarningPanel(result.secretTypes, draft, fullOriginal, selectionInfo, threadContext, editor, clarificationAnswers, verbosityOverride);
+        renderSecretWarningPanel(
+          result.secretTypes,
+          result.secretBypassToken || '',
+          draft,
+          fullOriginal,
+          selectionInfo,
+          threadContext,
+          editor,
+          clarificationAnswers,
+          verbosityOverride
+        );
         return;
       }
 
@@ -1100,7 +1123,8 @@
     // Always capture the COMPLETE original prompt exactly (preserving line breaks & internal whitespace)
     const fullText = state.adapter.readText(editor);
     if (!fullText.trim()) {
-      showToast('Type a prompt draft first before pressing Alt+Shift+P.', 'info', 3000);
+      const hint = state.shortcut ? `pressing ${state.shortcut}` : 'refining';
+      showToast(`Type a prompt draft first before ${hint}.`, 'info', 3000);
       return;
     }
 
@@ -1140,6 +1164,12 @@
       if (res?.ok && res.settings) {
         state.showFloatingButton = res.settings.showFloatingButton !== false;
         state.includeThreadContext = res.settings.includeThreadContext !== false;
+        if (typeof res.settings.shortcut === 'string') {
+          state.shortcut = res.settings.shortcut;
+          const label = state.shortcut ? `Refine prompt (${state.shortcut})` : 'Refine prompt';
+          fab.title = label;
+          fab.setAttribute('aria-label', label);
+        }
         scheduleReposition();
       }
     })

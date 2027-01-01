@@ -313,6 +313,12 @@ h1 {
   gap: 3px;
 }
 
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .kbd-plus {
   font-size: 10px;
   color: var(--text-tertiary);

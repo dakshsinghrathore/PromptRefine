@@ -69,9 +69,10 @@ Defined in `src/core/constants.js`: drafts of 4–15,000 characters, a profile o
 - **Permissions:** `storage`, `activeTab`, `contextMenus`, `scripting`. The keyboard shortcut is declared under the top-level `commands` key in `manifest.json` (not in `permissions`).
 - **Hosts:** API access is limited to the three providers. Content scripts auto-inject only on Gemini, ChatGPT, Claude and Grok; other sites are accessed only on explicit invocation via `activeTab`.
 - **CSP:** `script-src 'self'; object-src 'self';`
-- **Secret Guard:** scans the draft, personal profile, and clarification answers interactively (mask, send unmasked or cancel), blocks probable secrets when saving the profile on Options, and scrubs thread context automatically.
+- **Secret Guard:** scans the draft, personal profile, and clarification answers interactively (mask, send unmasked with a single-use short-lived nonce, or cancel), blocks probable secrets when saving the profile on Options, and scrubs thread context automatically.
 - **API key storage:** defaults to `chrome.storage.local` (isolated from webpages, unencrypted at rest on disk) with an opt-in **Session-only API keys** toggle (`chrome.storage.session`, RAM-only and cleared on browser exit).
-- **UI:** rendered in a Shadow DOM without `innerHTML`.
+- **Rate & input bounds:** per-tab 800 ms debounce, cross-tab 12 req/min sliding window (persisted in `chrome.storage.session` when available), `platformName` and `model` allow-lists, and bounded `clarificationAnswers` (3 entries, 240 chars each) and API keys (512 chars).
+- **UI:** rendered in a `closed` Shadow DOM without `innerHTML`, with `use_dynamic_url: true` on `web_accessible_resources`.
 - **Prompt injection:** all XML-tagged inputs (draft, profile, chat context and clarification answers) are marked as untrusted data in the system prompt.
 
 ## Project layout

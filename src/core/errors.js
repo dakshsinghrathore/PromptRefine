@@ -2,6 +2,8 @@
  * Standardized error codes and user-friendly error formatting for PromptRefine.
  */
 
+import { redactSecrets } from './secret-guard.js';
+
 export const ERROR_CODES = {
   EMPTY_PROMPT: 'EMPTY_PROMPT',
   TOO_LONG: 'TOO_LONG',
@@ -107,12 +109,13 @@ function parseRetryAfter(headerValue) {
 }
 
 /**
- * Strips anything that could look like an API key from error text before displaying it.
+ * Strips anything that could look like an API key or secret from error text before displaying it.
  */
 export function sanitizeErrorDetail(text) {
   if (!text || typeof text !== 'string') return '';
-  return text
-    .replace(/\b(gsk_|sk-|AIza|ghp_|AKIA)[A-Za-z0-9_\-]{8,}\b/g, '[REDACTED_KEY]')
+  return redactSecrets(text)
+    .sanitizedText
+    .replace(/\b(gsk_|sk-|AIza|ghp_|AKIA|hf_|xai-|npm_)[A-Za-z0-9_\-]{6,}\b/g, '[REDACTED_KEY]')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 140);

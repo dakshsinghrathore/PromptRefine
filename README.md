@@ -124,4 +124,4 @@ When changing code, keep it dependency-free, backend-free and free of auto-submi
 
 ## License
 
-[MIT](LICENSE) © 2026 dakshsinghrathore
+[MIT](LICENSE) © 2026-2027 dakshsinghrathore

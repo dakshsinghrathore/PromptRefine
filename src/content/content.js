@@ -784,9 +784,18 @@
         state.isApplyingChange = true;
         let restoreRes = { ok: false };
         try {
-          // Prefer native single-step Undo when our refinement used an atomic insert/paste
-          // so Quill/ProseMirror Delta history stays completely synchronized.
-          if (record.atomic && typeof state.adapter.tryUndo === 'function') {
+          // Only use native execCommand('undo') on plain non-framework inputs where the edit
+          // did NOT go through synthetic paste. On Quill / ProseMirror / Tiptap (Gemini,
+          // ChatGPT, Claude, Grok), execCommand('undo') bypasses or desyncs the editor's
+          // internal Delta/selection stack and can truncate text mid-word before fallback
+          // paste runs in the same tick.
+          const isFramework = Boolean(global.__PromptRefineAdapters?.base?.isFrameworkEditor?.(targetEditor));
+          if (
+            record.atomic &&
+            !isFramework &&
+            record.insertStrategy !== 'paste' &&
+            typeof state.adapter.tryUndo === 'function'
+          ) {
             const undoRes = state.adapter.tryUndo(targetEditor, originalToRestore);
             if (undoRes.ok) {
               restoreRes = undoRes;
@@ -1036,6 +1045,7 @@
 
         let inserted = false;
         let insertAtomic = false;
+        let insertStrategy = '';
 
         if (!editorConnected) {
           showToast('Target chat editor changed during refinement. Showing preview so your text stays safe.', 'info', 4500);
@@ -1060,6 +1070,7 @@
             }
             inserted = Boolean(replaceRes.ok);
             insertAtomic = Boolean(replaceRes.atomic);
+            insertStrategy = replaceRes.strategy || '';
             if (inserted) {
               applyAndConfirmSelectAll(editor);
               scheduleSettleGuard(editor, result.refinedPrompt, () => {
@@ -1091,6 +1102,7 @@
           editor,
           inserted,
           atomic: insertAtomic,
+          insertStrategy,
         };
         state.lastResult = inserted ? record : null;
         renderPostRefineBar(record, inserted);
